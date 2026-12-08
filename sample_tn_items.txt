@@ -1,0 +1,276 @@
+# ==============================================================================
+# Tamil Nadu Departmental Store Inventory Test Suite (100+ Items)
+# Covers: Dairy, Oils, Masalas, Staples, Beverages, Snacks, Personal Care,
+#         Cleaning, Tamil Script Produce, and Tanglish Queries.
+# ==============================================================================
+
+# --- Dairy & Fresh Refrigerated ---
+Aavin Milk
+Aavin Ghee
+Aavin Curd
+Aavin Butter
+Arokya Milk
+Hatsun Curd
+Milky Mist Paneer
+Amul Butter
+
+# --- Cooking Oils & Ghee ---
+Idhayam Sesame Oil
+Idhayam Nallennai
+Gold Winner Sunflower Oil
+VVD Gold Coconut Oil
+Fortune Sunlite Sunflower Oil
+Saffola Gold Oil
+GRB Ghee
+Udhaya Krishna Ghee
+
+# --- Spices, Masalas & Cooking Ingredients ---
+Aachi Sambar Powder
+Aachi Chicken Masala
+Aachi Kulambu Milagai Thool
+Aachi Garam Masala
+Sakthi Sambar Powder
+Sakthi Rasam Powder
+Sakthi Turmeric Powder
+Sakthi Chilli Powder
+Sakthi Coriander Powder
+Tata Sampann Turmeric
+Everest Meat Masala
+MDH Chana Masala
+Dabur Hommade Ginger Garlic Paste
+Perungayam (Asafoetida)
+
+# --- Staples, Rice, Flours & Dals ---
+Ponni Boiled Rice
+Idli Rice
+Seeraga Samba Rice
+Basmati Rice
+Aashirvaad Sharbati Atta
+Naga Maida
+Anil Semiya
+Anil Roasted Vermicelli
+Manna Sathu Maavu
+Udhaiyam Toor Dal
+Udhaiyam Urad Dal
+Moong Dal
+Chana Dal
+Tata Salt
+Crystal Salt (Kal Uppu)
+Sugar
+Jaggery (Vellam)
+Rava Semolina
+Aval (Poha)
+
+# --- Beverages (Coffee, Tea & Drinks) ---
+Narasus Coffee
+Cothas Coffee
+Leo Coffee
+Bru Instant Coffee
+Nescafe Classic
+3 Roses Tea
+Chakra Gold Tea
+AVT Premium Tea
+Red Label Tea
+Taj Mahal Tea
+Horlicks Health Drink
+Boost Energy Drink
+Bovonto Soft Drink
+Kalimark Paneer Soda
+Frooti Mango Drink
+Maaza Mango Drink
+Thums Up
+
+# --- Biscuits, Snacks & Packaged Foods ---
+Britannia Milk Bikis
+Parle-G Biscuit
+Britannia Good Day Butter
+Britannia Marie Gold
+Sunfeast Dark Fantasy
+Bourbon Biscuit
+Britannia 50-50
+Lay's Classic Salted Chips
+Kurkure Masala Munch
+Lion Dates
+Haldiram's Bhujia
+
+# --- Personal Care & Soaps ---
+Hamam Soap
+Medimix Ayurvedic Soap
+Mysore Sandal Soap
+Chandrika Soap
+Cinthol Original Soap
+Pears Pure & Gentle
+Dove Soap
+Lifebuoy Total Soap
+Dettol Original Soap
+Colgate Strong Teeth Toothpaste
+Close Up Red Hot Gel
+Sensodyne Toothpaste
+Dabur Red Toothpaste
+Meera Shikakai Powder
+Clinic Plus Shampoo
+Head & Shoulders Anti-Dandruff
+Parachute Coconut Hair Oil
+Vaseline Petroleum Jelly
+Pond's White Beauty Cream
+
+# --- Cleaning & Household ---
+Surf Excel Easy Wash Powder
+Surf Excel Quick Wash Detergent
+Tide Plus Detergent
+Ariel Matic Powder
+Rin Detergent Bar
+Wheel Active Detergent Bar
+Vim Dishwash Bar
+Vim Dishwash Liquid
+Sabena Dishwash Powder
+Harpic Toilet Cleaner
+Lizol Floor Cleaner
+Comfort Fabric Conditioner
+Good Knight Gold Flash
+All Out Mosquito Refill
+
+# --- Tamil Script Produce (Fresh Produce & Groceries) ---
+தக்காளி
+சின்ன வெங்காயம்
+பெரிய வெங்காயம்
+உருளைக்கிழங்கு
+முருங்கைக்காய்
+கத்திரிக்காய்
+வெண்டைக்காய்
+வாழைக்காய்
+கொத்தமல்லி
+புதினா
+கறிவேப்பிலை
+இஞ்சி
+பூண்டு
+பச்சை மிளகாய்
+எலுமிச்சை
+மாங்காய்
+கேரட்
+முட்டைகோஸ்
+கீரை
+ஆவின் பால்
+ஆச்சி சாம்பார் பொடி
+சக்தி மசாலா
+இதயம் நல்லெண்ணெய்
+டாடா உப்பு
+
+# --- Tanglish Supermarket Search Queries ---
+thakkali
+chinna vengayam
+periya vengayam
+urulaikizhangu
+murungakkai
+kathirikkai
+vendakkai
+vazhakkai
+kothamalli
+karuveppilai
+poondhu
+eenji
+pachai milagai
+elumichai
+aavin paal
+aavin nei
+idhayam nallennai
+aachi sambar podi
+sakthi masala
+hamam soapu
+anil semiya
+tata uppu
+ponni arisi
+seeraga samba
+thuvaram paruppu
+paasi paruppu
+ulutham paruppu
+kadala paruppu
+nallennai
+manjal thool
+milagai podi
+jeeragam
+kadugu
+vendhayam
+elakkai
+mundhiri
+nei
+kal uppu
+
+# --- Cleaning & Household ---
+Surf Excel Easy Wash Powder
+Surf Excel Quick Wash Detergent
+Tide Plus Detergent
+Ariel Matic Powder
+Rin Detergent Bar
+Wheel Active Detergent Bar
+Vim Dishwash Bar
+Vim Dishwash Liquid
+Sabena Dishwash Powder
+Harpic Toilet Cleaner
+Lizol Floor Cleaner
+Comfort Fabric Conditioner
+Good Knight Gold Flash
+All Out Mosquito Refill
+
+# --- Tamil Script Produce (Fresh Produce & Groceries) ---
+தக்காளி
+சின்ன வெங்காயம்
+பெரிய வெங்காயம்
+உருளைக்கிழங்கு
+முருங்கைக்காய்
+கத்திரிக்காய்
+வெண்டைக்காய்
+வாழைக்காய்
+கொத்தமல்லி
+புதினா
+கறிவேப்பிலை
+இஞ்சி
+பூண்டு
+பச்சை மிளகாய்
+எலுமிச்சை
+மாங்காய்
+கேரட்
+முட்டைகோஸ்
+கீரை
+ஆவின் பால்
+ஆச்சி சாம்பார் பொடி
+சக்தி மசாலா
+இதயம் நல்லெண்ணெய்
+டாடா உப்பு
+
+# --- Tanglish Supermarket Search Queries ---
+thakkali
+chinna vengayam
+periya vengayam
+urulaikizhangu
+murungakkai
+kathirikkai
+vendakkai
+vazhakkai
+kothamalli
+karuveppilai
+poondhu
+eenji
+pachai milagai
+elumichai
+aavin paal
+aavin nei
+idhayam nallennai
+aachi sambar podi
+sakthi masala
+hamam soapu
+anil semiya
+tata uppu
+ponni arisi
+seeraga samba
+thuvaram paruppu
+paasi paruppu
+ulutham paruppu
+kadala paruppu
+nallennai
+manjal thool
+milagai podi
+jeeragam
+kadugu
+vendhayam
+elakkai

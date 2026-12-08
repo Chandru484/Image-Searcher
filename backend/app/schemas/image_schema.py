@@ -1,0 +1,111 @@
+from typing import List, Optional, Union
+from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict
+
+
+class ImageResult(BaseModel):
+    product_name: str = Field(..., description="Name of the product or item")
+    brand: Optional[str] = Field(None, description="Identified or provider-reported brand")
+    category: str = Field(..., description="Standardized category of the product")
+    image_url: str = Field(..., description="Direct URL to the high-resolution image")
+    thumbnail_url: Optional[str] = Field(None, description="Direct URL to a thumbnail or preview image")
+    source: str = Field(..., description="Provider name (e.g. Open Food Facts, Wikimedia Commons)")
+    source_url: Optional[str] = Field(None, description="Original web page URL for attribution and details")
+    license: Optional[str] = Field(None, description="Image license terms")
+    creator: Optional[str] = Field(None, description="Photographer, author or contributor")
+    match_type: str = Field(..., description="Match type: exact_product, same_brand, category_match, generic_keyword")
+    relevance: float = Field(..., ge=0.0, le=1.0, description="Calculated relevance score between 0.0 and 1.0")
+    is_unbranded: bool = Field(False, description="True if the image represents an unbranded photograph or commodity without brand packaging")
+
+
+class SearchResponse(BaseModel):
+    query: str
+    original_query: Optional[str] = None
+    detected_language: Optional[str] = None
+    translated_query: Optional[str] = None
+    brand: Optional[str] = None
+    category: str
+    unbranded_only: bool = False
+    total_results: int
+    results: List[ImageResult]
+
+
+class BatchSearchRequest(BaseModel):
+    queries: List[str] = Field(..., min_length=1, max_length=50, description="List of product query strings")
+    limit_per_query: int = Field(3, ge=1, le=10, description="Max images per query")
+    unbranded: bool = Field(False, description="Default unbranded setting for queries")
+
+
+class BatchSearchResponse(BaseModel):
+    total_queries: int
+    results: List[SearchResponse]
+
+
+class ProductSaveRequest(BaseModel):
+    product_name: str
+    brand: Optional[str] = None
+    category: str
+    image_url: str
+    thumbnail_url: Optional[str] = None
+    source: str
+    source_url: Optional[str] = None
+    license: Optional[str] = None
+    creator: Optional[str] = None
+    match_type: Optional[str] = None
+    relevance: Optional[float] = None
+    is_unbranded: Optional[bool] = False
+
+
+class SavedProductResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: Union[str, int]
+    product_name: str
+    brand: Optional[str] = None
+    category: str
+    image_url: str
+    local_image_path: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    source: str
+    source_url: Optional[str] = None
+    license: Optional[str] = None
+    creator: Optional[str] = None
+    match_type: Optional[str] = None
+    relevance: Optional[float] = None
+    is_unbranded: Optional[bool] = False
+    created_at: Optional[datetime] = None
+
+
+class CategoryItem(BaseModel):
+    id: str
+    label: str
+    description: str
+    examples: List[str]
+
+
+class CategoriesResponse(BaseModel):
+    categories: List[CategoryItem]
+
+
+class ForwardSearchRequest(BaseModel):
+    query: str = Field(..., description="Product query to search")
+    external_api_url: str = Field(..., description="External API endpoint to send the search results to")
+    headers: Optional[dict] = Field(default_factory=dict, description="Optional custom headers (e.g. Authorization, Content-Type, API keys)")
+    limit: int = Field(5, ge=1, le=10, description="Number of relevant images to retrieve")
+    unbranded: bool = Field(False, description="Search for unbranded/generic produce")
+
+
+class ForwardSearchResponse(BaseModel):
+    status: str = Field(..., description="Success or failure status")
+    external_api_url: str = Field(..., description="Destination external API URL")
+    external_status_code: int = Field(..., description="HTTP status code received from external API")
+    external_response: Optional[Union[dict, list, str]] = Field(None, description="Response returned by the external API")
+    search_data: SearchResponse = Field(..., description="The product image search data that was sent")
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app_name: str
+    version: str
+    database: str
+    providers: dict
