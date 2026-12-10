@@ -4,7 +4,13 @@ from app.providers.openbeautyfacts import OpenBeautyFactsProvider
 from app.providers.openproductsfacts import OpenProductsFactsProvider
 from app.providers.wikimedia import WikimediaCommonsProvider
 from app.providers.openverse import OpenverseProvider
-from app.providers.google import GoogleImageProvider
+from app.providers.ddgs import DDGSImageProvider
+from app.providers.tavily import TavilyImageProvider
+from app.providers.ai_base import BaseAIVisionProvider, AIVerificationResult, AIProviderManager
+from app.providers.groq import GroqVisionProvider
+from app.providers.gemini import GeminiVisionProvider
+from app.providers.openai_vision import OpenAIVisionProvider
+from app.providers.ai_manager import AIProviderManager as AIManager
 
 __all__ = [
     "BaseImageProvider",
@@ -13,5 +19,13 @@ __all__ = [
     "OpenProductsFactsProvider",
     "WikimediaCommonsProvider",
     "OpenverseProvider",
-    "GoogleImageProvider",
+    "DDGSImageProvider",
+    "TavilyImageProvider",
+    "BaseAIVisionProvider",
+    "AIVerificationResult",
+    "AIProviderManager",
+    "GroqVisionProvider",
+    "GeminiVisionProvider",
+    "OpenAIVisionProvider",
+    "AIManager",
 ]

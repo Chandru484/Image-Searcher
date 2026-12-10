@@ -5,7 +5,6 @@ import httpx
 from app.providers.base import BaseImageProvider
 from app.services.query_processor import CATEGORY_FRUITS_VEGETABLES, ProcessedQuery
 
-
 COMMODITY_ALIASES = {
     "soap": "bar of soap",
     "salt": "table salt",
@@ -28,6 +27,34 @@ COMMODITY_ALIASES = {
     "tomato": "fresh tomato",
     "potato": "potatoes",
     "onion": "red onion",
+    "shampoo": "shampoo bottle",
+    "toothpaste": "toothpaste tube",
+    "bread": "bread loaf",
+    "cheese": "cheese block",
+    "yogurt": "yogurt cup",
+    "butter": "butter block",
+}
+
+PACKAGED_ALIASES = {
+    "milk": "milk carton packaging",
+    "rice": "rice bag packaging",
+    "oil": "cooking oil bottle",
+    "atta": "flour bag packaging",
+    "salt": "salt packet",
+    "sugar": "sugar bag",
+    "tea": "tea box packaging",
+    "coffee": "coffee jar",
+    "bread": "bread packaging",
+    "cheese": "cheese packaging",
+    "yogurt": "yogurt cup packaging",
+    "biscuit": "biscuit packet",
+    "biscuits": "biscuit packet",
+    "chips": "chips packet",
+    "snack": "snack packaging",
+    "noodles": "noodles packet",
+    "pasta": "pasta box",
+    "juice": "juice carton",
+    "water": "water bottle",
 }
 
 
@@ -42,7 +69,7 @@ def strip_html(text: Optional[str]) -> Optional[str]:
 class WikimediaCommonsProvider(BaseImageProvider):
     name = "Wikimedia Commons"
 
-    def __init__(self, user_agent: Optional[str] = None, timeout: float = 6.0):
+    def __init__(self, user_agent: Optional[str] = None, timeout: float = 10.0):
         ua = user_agent or os.getenv(
             "WIKIMEDIA_USER_AGENT",
             "StoreImageFinder/1.0 (https://github.com/storeimagefinder; contact: info@storeimagefinder.local)",
@@ -60,7 +87,7 @@ class WikimediaCommonsProvider(BaseImageProvider):
             "action": "query",
             "generator": "search",
             "gsrsearch": search_query,
-            "gsrnamespace": "6",  # Namespace 6 = File:
+            "gsrnamespace": "6",
             "gsrlimit": min(limit * 3, 15),
             "prop": "imageinfo",
             "iiprop": "url|size|extmetadata|mime",
@@ -84,6 +111,40 @@ class WikimediaCommonsProvider(BaseImageProvider):
         data = response.json()
         return data.get("query", {}).get("pages", {})
 
+    def _build_search_queries(self, query: str, query_info: ProcessedQuery) -> List[str]:
+        """Build optimized search queries for different product types."""
+        queries = []
+        base = query_info.cleaned_terms if query_info.cleaned_terms else query
+        base_lower = base.strip().lower()
+
+        if query_info.unbranded_only or query_info.is_fresh_produce:
+            alias = COMMODITY_ALIASES.get(base_lower)
+            if alias:
+                queries.append(alias)
+            queries.append(base)
+            queries.append(f"{base} isolated")
+            queries.append(f"{base} white background")
+            queries.append(f"{base} food product")
+        elif query_info.brand:
+            brand = query_info.brand.strip()
+            queries.append(f"{brand} {base} packaging")
+            queries.append(f"{brand} {base} product")
+            if base_lower in PACKAGED_ALIASES:
+                queries.append(f"{brand} {PACKAGED_ALIASES[base_lower]}")
+            queries.append(f"{brand} {base}")
+            queries.append(f"{brand} {base} grocery")
+        else:
+            alias = PACKAGED_ALIASES.get(base_lower)
+            if alias:
+                queries.append(alias)
+            queries.append(f"{base} packaging")
+            queries.append(f"{base} product")
+            queries.append(f"{base} food product")
+            queries.append(f"{base} grocery")
+            queries.append(base)
+
+        return queries
+
     async def search(
         self,
         client: httpx.AsyncClient,
@@ -92,21 +153,17 @@ class WikimediaCommonsProvider(BaseImageProvider):
         limit: int = 5,
     ) -> List[dict]:
         try:
-            # Determine best search term: for unbranded search, use cleaned terms or commodity alias
-            search_term = query_info.cleaned_terms if (query_info.unbranded_only and query_info.cleaned_terms) else query
-            alias = COMMODITY_ALIASES.get(search_term.strip().lower())
+            search_queries = self._build_search_queries(query, query_info)
+            all_pages = {}
 
-            # Try specific bitmap search, then alias or broader search if needed
-            pages = await self._fetch_pages(client, f"filetype:bitmap {search_term}", limit)
-            if (not pages or len(pages) < 2) and alias:
-                alias_pages = await self._fetch_pages(client, f"filetype:bitmap {alias}", limit)
-                pages.update(alias_pages)
-
-            if not pages:
-                pages = await self._fetch_pages(client, search_term, limit)
+            for sq in search_queries:
+                if len(all_pages) >= limit * 2:
+                    break
+                pages = await self._fetch_pages(client, sq, limit)
+                all_pages.update(pages)
 
             results: List[dict] = []
-            for page_id, page in pages.items():
+            for page_id, page in all_pages.items():
                 imageinfo_list = page.get("imageinfo", [])
                 if not imageinfo_list:
                     continue
@@ -139,7 +196,7 @@ class WikimediaCommonsProvider(BaseImageProvider):
 
                 results.append(
                     {
-                        "product_name": clean_title if len(clean_title) <= 50 else query_info.raw_query.title(),
+                        "product_name": clean_title if len(clean_title) <= 60 else query_info.raw_query.title(),
                         "brand": None,
                         "category": category,
                         "image_url": img_url,

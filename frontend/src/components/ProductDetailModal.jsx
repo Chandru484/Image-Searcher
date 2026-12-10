@@ -1,10 +1,25 @@
 import React, { useState } from "react";
 import { X, ExternalLink, ShieldCheck, User, ImageOff } from "lucide-react";
+import { proxiedImageUrl } from "../services/api";
 
 export default function ProductDetailModal({ item, onClose }) {
   const [imgErr, setImgErr] = useState(false);
+  const [srcIndex, setSrcIndex] = useState(0);
 
   if (!item) return null;
+
+  const imageSources = item.image_url
+    ? [proxiedImageUrl(item.image_url), item.image_url]
+    : [];
+  const currentSrc = imageSources[srcIndex] || "";
+
+  const handleImageError = () => {
+    if (srcIndex + 1 < imageSources.length) {
+      setSrcIndex(srcIndex + 1);
+    } else {
+      setImgErr(true);
+    }
+  };
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -23,16 +38,16 @@ export default function ProductDetailModal({ item, onClose }) {
 
         <div className="modal-body">
           <div className="modal-img-wrap">
-            {!imgErr ? (
+            {!imgErr && currentSrc ? (
               <img
-                src={item.image_url}
+                src={currentSrc}
                 alt={item.product_name}
                 style={{
                   maxWidth: "100%",
                   maxHeight: "100%",
                   objectFit: "contain",
                 }}
-                onError={() => setImgErr(true)}
+                onError={handleImageError}
               />
             ) : (
               <div className="image-fallback">

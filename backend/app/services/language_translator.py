@@ -45,6 +45,8 @@ TAMIL_SCRIPT_MAP: Dict[str, str] = {
     "பீட்ரூட்": "Beetroot",
     "முள்ளங்கி": "Radish",
     "பட்டாணி": "Green Peas",
+    "பச்சை பட்டாணி": "Green Peas",
+    "பச்சை": "Green",
 
     # Packaged Groceries & Staples
     "உப்பு": "Salt",
@@ -57,6 +59,9 @@ TAMIL_SCRIPT_MAP: Dict[str, str] = {
     "துவரம் பருப்பு": "Toor Dal",
     "பாசி பருப்பு": "Moong Dal",
     "உளுத்தம் பருப்பு": "Urad Dal",
+    "உளுந்து": "Urad Dal",
+    "உளுந்து பருப்பு": "Urad Dal",
+    "சுண்டல்": "Sundal",
     "கடலை பருப்பு": "Chana Dal",
     "சர்க்கரை": "Sugar",
     "சீனி": "Sugar",
@@ -117,6 +122,19 @@ TAMIL_SCRIPT_MAP: Dict[str, str] = {
     "பாத்திரம் கழுவும் லிக்விட்": "Dishwash Liquid",
     "பாத்திரம் கழுவும் பார்": "Dishwash Bar",
     "கொசுவர்த்தி": "Mosquito Repellent",
+
+    # Baby Care & Frozen/RTE (Stage 3.13)
+    "குழந்தை பால்": "Baby Milk",
+    "குழந்தை": "Baby",
+    "குழந்தைகள்": "Baby",
+    "டயப்பர்": "Diaper",
+    "டயர்ஸ்": "Diapers",
+    "ஃபார்முலா பால்": "Formula Milk",
+    "ஃபார்முலா": "Formula",
+    "உறைந்த காய்கறி": "Frozen Vegetables",
+    "உறைந்த": "Frozen",
+    "காய்கறி": "Vegetables",
+    "ச튜": "Stew",
 
     # Common Brands in Tamil
     "டாடா": "Tata",
@@ -210,6 +228,8 @@ TANGLISH_MAP: Dict[str, str] = {
     "vellarikkai": "Cucumber",
     "pattaani": "Green Peas",
     "pattani": "Green Peas",
+    "pachai pattani": "Green Peas",
+    "pachai": "Green",
 
     # Staples & Packaged Groceries
     "uppu": "Salt",
@@ -223,10 +243,14 @@ TANGLISH_MAP: Dict[str, str] = {
     "gothumai maavu": "Atta",
     "maavu": "Flour",
     "paruppu": "Dal",
+    "thuvaram": "Toor Dal",
     "thuvaram paruppu": "Toor Dal",
     "paasi paruppu": "Moong Dal",
     "ulutham paruppu": "Urad Dal",
+    "ulundhu": "Urad Dal",
+    "ulundu": "Urad Dal",
     "kadala paruppu": "Chana Dal",
+    "kadalai paruppu": "Chana Dal",
     "sarkarai": "Sugar",
     "sakkarai": "Sugar",
     "jeeni": "Sugar",
@@ -262,7 +286,7 @@ TANGLISH_MAP: Dict[str, str] = {
     "ravai": "Rava Semolina",
     "semiya": "Vermicelli",
     "kaaramani": "Cowpeas",
-    "sundal": "Chickpeas",
+    "sundal": "Sundal",
     "kollu": "Horse Gram",
     "mundhiri": "Cashew",
     "mundhiri paruppu": "Cashews",
@@ -327,7 +351,22 @@ TANGLISH_MAP: Dict[str, str] = {
     "perungayam": "Asafoetida",
     "chinna vengayam": "Shallots",
     "periya vengayam": "Onion",
+    "takkali": "Tomato",
+    "pal": "Milk",
+    "nallenai": "Sesame Oil",
+    "parotta": "Parotta",
+    # Baby Care & Frozen/RTE (Stage 3.13)
+    "frozan": "Frozen",
+    "uraintha": "Frozen",
 }
+
+
+# Brand names that are officially written in Latin script and are used as
+# English. On their own they are not evidence that a query is Tanglish:
+# "Aavin" and "Aavin Milk" are English. A genuine Tanglish product word
+# elsewhere in the query (for example "aavin paal", via "paal") still
+# classifies the query as Tanglish.
+ENGLISH_SCRIPT_BRANDS = {"aavin"}
 
 
 def is_tamil_script(text: str) -> bool:
@@ -365,21 +404,32 @@ def translate_query(text: str) -> Tuple[str, str, Optional[str]]:
         return clean_text, "tamil", clean_text
 
     # 2. Handle Tanglish (Latin script)
+    # Latin-script brand names are not, by themselves, evidence of Tanglish, so
+    # they are removed from the text used for detection. This keeps "Aavin Milk"
+    # English while "aavin paal" stays Tanglish through the product word "paal".
+    detection_text = norm_lower
+    for brand_term in ENGLISH_SCRIPT_BRANDS:
+        detection_text = re.sub(r"\b" + re.escape(brand_term) + r"\b", " ", detection_text)
+
     # Check multi-word tanglish keys first, then single words
     sorted_tanglish = sorted(TANGLISH_MAP.keys(), key=lambda k: -len(k))
-    working_text = norm_lower
     matched_term = None
     has_tanglish_match = False
 
     for t_key in sorted_tanglish:
         pattern = r"\b" + re.escape(t_key) + r"\b"
-        if re.search(pattern, working_text):
+        if re.search(pattern, detection_text):
             matched_term = t_key
             has_tanglish_match = True
-            working_text = re.sub(pattern, TANGLISH_MAP[t_key].lower(), working_text)
 
     if has_tanglish_match:
-        # Reconstruct query preserving casing of brand if recognized
+        # Build the English query from the full text so a surviving Latin-script
+        # brand word is kept, e.g. "aavin paal" -> "Aavin Milk".
+        working_text = norm_lower
+        for t_key in sorted_tanglish:
+            pattern = r"\b" + re.escape(t_key) + r"\b"
+            if re.search(pattern, working_text):
+                working_text = re.sub(pattern, TANGLISH_MAP[t_key].lower(), working_text)
         english_query = re.sub(r"\s+", " ", working_text).strip()
         return english_query.title(), "tanglish", matched_term
 

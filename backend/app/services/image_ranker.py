@@ -1,7 +1,8 @@
 import re
-from typing import List, Tuple
+from typing import List, Set, Tuple
 from app.schemas.image_schema import ImageResult
-from app.services.query_processor import ProcessedQuery, normalize_text
+from app.services.query_processor import KNOWN_BRANDS, ProcessedQuery, normalize_text
+from app.thresholds import MIN_RELEVANCE_THRESHOLD, is_relevant_score
 
 
 def tokenize(text: str) -> List[str]:
@@ -11,110 +12,374 @@ def tokenize(text: str) -> List[str]:
     return re.findall(r"\b\w+\b", text.lower())
 
 
+# Product forms that must not match a plain product query. A negative term is
+# ignored when the user explicitly asked for it (for example "tomato ketchup").
+NEGATIVE_KEYWORDS = {
+    "tomato": ["ketchup", "sauce", "soup", "paste", "powder", "puree"],
+    "onion": ["powder", "flakes", "paste", "sauce"],
+    "potato": ["chips", "crisps", "flakes", "powder", "fries"],
+    "milk": ["powder", "condensed", "chocolate"],
+    "turmeric": ["powder"],
+    "chilli": ["powder"],
+    "chili": ["powder"],
+    "oil": ["engine", "motor"],
+}
+
+# Score given to a result that matches a negative product form.
+NEGATIVE_MATCH_SCORE = 0.35
+# Score given to a result that carries a different, explicitly detected brand.
+COMPETING_BRAND_SCORE = 0.20
+# Score given when the brand matches but the product identity does not.
+WRONG_PRODUCT_SCORE = 0.30
+
+# Title evidence that marks a blank packaging mockup, design template or
+# stock asset (illustration/vector/clipart) rather than a product photo.
+# Ordinary media words such as "photo", "image" or "photography" are not
+# evidence on their own.
+MOCKUP_TITLE_TOKENS = {
+    "mockup", "mockups", "template", "templates", "psd", "wireframe",
+    "clipart",
+}
+MOCKUP_TITLE_PHRASES = {
+    "packaging design", "design template", "ad template", "label design",
+    "blank packaging", "blank pack", "blank carton", "blank bottle",
+    "blank label", "blank design", "packaging mockup",
+    "stock illustration", "stock illustrations",
+    "vector illustration", "vector illustrations",
+    "vector graphic", "vector graphics",
+    "vector art", "vector arts", "clip art",
+    "stock vector", "stock vectors",
+}
+# Score given when a title carries mockup/design-template evidence.
+MOCKUP_MATCH_SCORE = 0.60
+
+# Brand-only queries ask for the brand, not one exact product. These results
+# are accepted as brand-level matches and never claim exact product identity.
+BRAND_ONLY_BASE_SCORE = 0.80
+BRAND_ONLY_BONUS = 0.04
+
+# Packaging words that do not change product identity.
+GENERIC_TITLE_TOKENS = {
+    "pack", "packs", "packet", "packets", "bottle", "bottles", "tetra",
+    "pouch", "box", "carton", "sachet", "combo", "offer", "new",
+    "buy", "online", "image", "images", "photo", "photos",
+    "product", "products", "of", "the", "and", "with", "for", "in",
+}
+
+# A processed product form (powder, paste, chips...) and a fresh form
+# (fresh, root, whole...) must not substitute for each other.
+PROCESSED_FORM_TOKENS = {
+    "powder", "paste", "sauce", "ketchup", "puree", "soup", "chips",
+    "crisps", "flakes", "fries", "syrup", "juice", "extract", "podi", "thool",
+}
+FRESH_FORM_TOKENS = {
+    "fresh", "raw", "root", "roots", "whole", "leaf", "leaves",
+    "bulb", "bulbs", "stick", "sticks",
+}
+
+
+def _negative_terms(query_tokens: Set[str], query_norm: str) -> List[str]:
+    """Return negative product forms for the query, minus requested terms."""
+    terms: List[str] = []
+    for key, negs in NEGATIVE_KEYWORDS.items():
+        pattern = r"(?<!\w)" + re.escape(key) + r"(?!\w)"
+        if key in query_tokens or re.search(pattern, query_norm):
+            terms.extend(negs)
+    return [t for t in terms if t not in query_tokens]
+
+
+def _known_brands_in_text(text: str) -> Set[str]:
+    """Find known brand names inside a product title or provider brand field."""
+    found: Set[str] = set()
+    norm = normalize_text(text)
+    if not norm:
+        return found
+    for key, (canonical, _category) in KNOWN_BRANDS.items():
+        pattern = r"(?<!\w)" + re.escape(key) + r"(?!\w)"
+        if re.search(pattern, norm):
+            found.add(normalize_text(canonical))
+            found.add(normalize_text(key))
+    return found
+
+
+def _brand_tokens(*texts: str) -> Set[str]:
+    """All tokens that identify a brand, so they do not count as product words."""
+    tokens: Set[str] = set()
+    for text in texts:
+        if not text:
+            continue
+        for label in _known_brands_in_text(text):
+            tokens |= set(tokenize(label))
+    return tokens
+
+
+def _title_product_words(text: str, brand_tokens: Set[str]) -> Set[str]:
+    """Product words of a title: query brand, packaging and filler are removed."""
+    tokens = set(tokenize(normalize_text(text)))
+    tokens -= GENERIC_TITLE_TOKENS | brand_tokens
+    # Pure digits are kept: variant/stage numbers ("lactogen 1") are real
+    # product identity, unlike single-letter noise.
+    return {t for t in tokens if len(t) > 1 or t.isdigit()}
+
+
+def _token_match(a: str, b: str) -> bool:
+    """Match a word to a near variant, such as biscuit/biscuits."""
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4:
+        return False
+    return a.startswith(b) or b.startswith(a)
+
+
+# Different names for the same product. Only true synonyms belong here:
+# "gingelly oil" is the standard Indian English name for sesame oil.
+PRODUCT_SYNONYMS = {
+    "sesame": {"gingelly"},
+    "gingelly": {"sesame"},
+}
+
+
+def _has_title_match(word: str, title_words: Set[str]) -> bool:
+    candidates = {word} | PRODUCT_SYNONYMS.get(word, set())
+    return any(_token_match(c, other) for c in candidates for other in title_words)
+
+
+def _phrase_norm(text: str) -> str:
+    """Normalize a phrase so "parle-g" and "parle g" compare equal."""
+    return re.sub(r"[\s\-_]+", " ", normalize_text(text)).strip()
+
+
+def _phrase_in(phrase: str, text: str) -> bool:
+    """Return True when the whole phrase appears in the text."""
+    if not phrase or not text:
+        return False
+    return f" {_phrase_norm(phrase)} " in f" {_phrase_norm(text)} "
+
+
+def _form_conflict(query_tokens: Set[str], prod_tokens: Set[str]) -> bool:
+    """
+    Return True when the user asked for one product form and the result shows
+    the opposite form. Explicit intent wins over incidental token overlap.
+    """
+    requested_processed = query_tokens & PROCESSED_FORM_TOKENS
+    requested_fresh = query_tokens & FRESH_FORM_TOKENS
+    if requested_processed and (prod_tokens & FRESH_FORM_TOKENS) and not (prod_tokens & requested_processed):
+        return True
+    if requested_fresh and (prod_tokens & PROCESSED_FORM_TOKENS) and not (prod_tokens & requested_fresh):
+        return True
+    return False
+
+
+def _has_mockup_evidence(text: str) -> bool:
+    """Return True when a title describes a mockup, template or stock asset."""
+    norm = normalize_text(text)
+    if not norm:
+        return False
+    if set(tokenize(norm)) & MOCKUP_TITLE_TOKENS:
+        return True
+    return any(_phrase_in(phrase, norm) for phrase in MOCKUP_TITLE_PHRASES)
+
+
 def calculate_relevance(
     result: dict,
     query_info: ProcessedQuery,
 ) -> Tuple[float, str]:
     """
-    Deterministically calculate relevance score (0.0 to 1.0) and assign match_type:
-    - exact_product
-    - same_brand
-    - category_match
-    - generic_keyword
-    
-    Special support for Unbranded / Commodity search:
-    - When user requests unbranded_only: penalizes/discards branded items; boosts unbranded photographs.
-    - When user searches a generic query without brand (e.g. 'Apple', 'Tomato', 'Soap', 'Salt'):
-      unbranded photographs from Wikimedia Commons / Openverse are prioritized above third-party commercial packaging.
-    - When user explicitly searches a brand (e.g. 'Dove Soap', 'Tata Salt'):
-      exact brand match is prioritized.
+    Deterministically calculate relevance (0.0 to 1.0) and assign match_type:
+    exact_product, same_brand, category_match or generic_keyword.
+
+    Rules:
+    - A branded query needs matching brand evidence. A different explicit brand
+      (from the provider field or from the product title) is rejected.
+    - Brand match alone is not product identity. The product words of the query
+      must also appear in the title.
+    - Missing provider brand data is "unknown brand", not "unbranded". It is
+      accepted only with product or category evidence.
+    - A plain product query must not match a different product form such as
+      ketchup for "tomato".
     """
     prod_name = normalize_text(result.get("product_name", ""))
     raw_brand = result.get("brand")
     brand = normalize_text(raw_brand or "")
     cat = result.get("category", "")
-    
-    is_unbranded = (
+
+    provider_says_unbranded = (
         bool(result.get("is_unbranded"))
         or (result.get("source") in ("Wikimedia Commons", "Openverse"))
         or not bool(raw_brand)
     )
 
-    # 1. If unbranded_only was requested: drop any item that has a brand or is from branded packaging
-    if query_info.unbranded_only:
-        if not is_unbranded and brand:
-            return 0.10, "generic_keyword"
+    if query_info.unbranded_only and not provider_says_unbranded and brand:
+        return 0.10, "generic_keyword"
 
     query_norm = query_info.normalized_query
     query_tokens = set(tokenize(query_norm))
     prod_tokens = set(tokenize(prod_name))
 
     if not prod_name:
-        return (0.50 if is_unbranded else 0.35), "generic_keyword"
+        # No title evidence: keep only a weak hint for a brandless photo.
+        return (0.50 if provider_says_unbranded else 0.35), "generic_keyword"
 
-    # Check Exact Brand Match
-    brand_matched = False
-    if query_info.brand:
-        q_brand = normalize_text(query_info.brand)
-        if q_brand in brand or q_brand in prod_name or brand in q_brand:
-            brand_matched = True
-
-    # Check Exact Title / Product Name Match
-    is_exact_phrase = (query_norm == prod_name) or (query_norm in prod_name) or (prod_name in query_norm)
-    
-    # Also check against cleaned terms if available (e.g. 'soap' for 'dove soap')
     cleaned_norm = normalize_text(query_info.cleaned_terms)
     cleaned_tokens = set(tokenize(cleaned_norm))
+
+    evidence_overlap = len(query_tokens & prod_tokens) / max(len(query_tokens), 1)
+    if cleaned_tokens:
+        evidence_overlap = max(
+            evidence_overlap,
+            len(cleaned_tokens & prod_tokens) / max(len(cleaned_tokens), 1),
+        )
+    token_overlap = evidence_overlap
+
+    is_exact_phrase = (
+        (query_norm == prod_name)
+        or (query_norm in prod_name)
+        or (prod_name in query_norm)
+    )
     if cleaned_norm and (cleaned_norm in prod_name or prod_name in cleaned_norm):
         is_exact_phrase = True
-        
-    token_overlap = len(query_tokens & prod_tokens) / max(len(query_tokens), 1)
-    if cleaned_tokens:
-        cleaned_overlap = len(cleaned_tokens & prod_tokens) / max(len(cleaned_tokens), 1)
-        token_overlap = max(token_overlap, cleaned_overlap)
 
-    # Scenario A: User explicitly searched a brand (e.g. 'Tata Salt', 'Dove Soap')
-    if query_info.brand:
-        # Exact product name + brand match
-        if brand_matched and (is_exact_phrase or token_overlap >= 0.8):
-            score = 0.95 + min(0.05, 0.05 * token_overlap)
-            return round(score, 2), "exact_product"
+    detected_brands = _known_brands_in_text(prod_name) | _known_brands_in_text(raw_brand or "")
 
-        # Same brand and relevant product category
-        if brand_matched:
-            score = 0.80 + (0.08 * token_overlap)
-            return round(score, 2), "same_brand"
+    q_brand = normalize_text(query_info.brand or "")
+    brand_matched = False
+    if q_brand:
+        brand_matched = (
+            q_brand in brand
+            or q_brand in prod_name
+            or (brand and brand in q_brand)
+            or q_brand in detected_brands
+        )
 
-        # Unbranded commodity fallback when brand was asked (e.g. unbranded salt photo for Tata Salt query)
-        if is_unbranded and (is_exact_phrase or token_overlap >= 0.8):
-            return 0.78, "generic_keyword"
+    # A different explicit brand, from provider metadata or from a known brand
+    # name in the title, must not pass a branded search.
+    competing_brand = False
+    if q_brand and not brand_matched:
+        other_brands = detected_brands - {q_brand}
+        if brand:
+            competing_brand = True
+        elif other_brands:
+            competing_brand = True
 
-    # Scenario B: User did NOT specify a brand (generic commodity search, e.g. 'Soap', 'Salt', 'Apple', 'Tomato')
-    # or User requested unbranded_only
-    if is_unbranded:
-        # Pure commodity / unbranded photograph of the item
-        if is_exact_phrase or token_overlap >= 0.8:
-            score = 0.96 + min(0.04, 0.04 * token_overlap)
-            return round(score, 2), "exact_product"
+    # Product identity: compare the product words of the query with the product
+    # words of the title. Sizes and packaging words are ignored.
+    query_brand_tokens = _brand_tokens(q_brand)
+    query_product_terms = getattr(query_info, "product_terms", None)
+    if query_product_terms is None:
+        query_product_terms = [
+            t for t in (cleaned_tokens - query_brand_tokens - GENERIC_TITLE_TOKENS)
+            if len(t) > 1 or t.isdigit()
+        ]
+    product_words = {
+        t for t in query_product_terms
+        if t not in GENERIC_TITLE_TOKENS and (len(t) > 1 or t.isdigit())
+    }
+    title_product_words = _title_product_words(prod_name, query_brand_tokens)
+    product_overlap = {w for w in product_words if _has_title_match(w, title_product_words)}
+    product_covered = bool(product_words) and all(
+        _has_title_match(w, title_product_words) for w in product_words
+    )
+    has_product_evidence = (not product_words) or bool(product_overlap)
 
-        if cat and (cat == query_info.category or query_info.is_fresh_produce) and token_overlap > 0:
-            score = 0.85 + (0.10 * token_overlap)
-            return round(score, 2), "category_match"
+    # A brand key with product words, such as "parle-g", must appear in full.
+    identity_phrase = getattr(query_info, "identity_phrase", None)
+    identity_covered = _phrase_in(identity_phrase, prod_name) if identity_phrase else False
+    brand_only_query = bool(getattr(query_info, "is_brand_only", False))
+    # Variant numbers ("nan pro 2", "lactogen 1") are hard identity: when the
+    # query carries a digit product term, the title must cover ALL product
+    # words - identity_phrase alone must not bypass a conflicting variant.
+    has_variant_digit = any(t.isdigit() for t in product_words)
+    product_identity_covered = (identity_covered or product_covered) and (
+        product_covered or not has_variant_digit
+    )
 
-        score = 0.70 + (0.15 * token_overlap)
-        return round(score, 2), "generic_keyword"
+    # Negative product-form and fresh/processed form checks. These apply to all
+    # queries, but a form word the user asked for is never a negative.
+    has_negative = False
+    if not q_brand or brand_matched:
+        neg_terms = _negative_terms(query_tokens, query_norm)
+        has_negative = any(nt in prod_tokens for nt in neg_terms)
+    form_conflict = _form_conflict(query_tokens, prod_tokens)
 
-    # Scenario C: Third-party branded packaging when user did NOT ask for a brand
-    if is_exact_phrase or token_overlap == 1.0:
-        score = 0.82 + (0.05 * token_overlap)
-        return round(score, 2), "exact_product"
+    if q_brand:
+        # Scenario A: user asked for a brand.
+        if brand_only_query:
+            # Broad brand query: any product of this brand is useful, but the
+            # result is a brand-level match, not an exact product match.
+            if brand_matched and not competing_brand:
+                score = BRAND_ONLY_BASE_SCORE + (BRAND_ONLY_BONUS * evidence_overlap)
+                match_type = "same_brand"
+            elif competing_brand:
+                score = COMPETING_BRAND_SCORE
+                match_type = "generic_keyword"
+            else:
+                score = 0.45 + (0.15 * evidence_overlap)
+                match_type = "generic_keyword"
+        elif brand_matched and product_identity_covered:
+            score = 0.95 + min(0.05, 0.05 * evidence_overlap)
+            match_type = "exact_product"
+        elif brand_matched:
+            # The user named a product, and this item is another product of the
+            # same brand. It is not the requested product.
+            score = WRONG_PRODUCT_SCORE
+            match_type = "generic_keyword"
+        elif competing_brand:
+            score = COMPETING_BRAND_SCORE
+            match_type = "generic_keyword"
+        elif (is_exact_phrase or evidence_overlap >= 0.5) and has_product_evidence:
+            # Unknown brand (provider has no brand data) but good evidence.
+            score = 0.78
+            match_type = "generic_keyword"
+        else:
+            score = 0.45 + (0.15 * evidence_overlap)
+            match_type = "generic_keyword"
+    elif provider_says_unbranded:
+        # Scenario B: no brand requested, brandless photo.
+        if is_exact_phrase or evidence_overlap >= 0.8:
+            score = 0.96 + min(0.04, 0.04 * evidence_overlap)
+            match_type = "exact_product"
+        elif cat and (cat == query_info.category or query_info.is_fresh_produce) and evidence_overlap > 0:
+            score = 0.85 + (0.10 * evidence_overlap)
+            match_type = "category_match"
+        elif evidence_overlap >= 0.5:
+            score = 0.70 + (0.10 * (evidence_overlap - 0.5))
+            match_type = "generic_keyword"
+        else:
+            score = 0.45 + (0.20 * evidence_overlap)
+            match_type = "generic_keyword"
+    else:
+        # Scenario C: branded packaging, but the user did not ask for a brand.
+        if is_exact_phrase or evidence_overlap == 1.0:
+            score = 0.82 + (0.05 * evidence_overlap)
+            match_type = "exact_product"
+        elif cat and cat == query_info.category and (
+            evidence_overlap > 0 or not query_info.is_fresh_produce
+        ):
+            # Packaged goods in the requested category are useful even when the
+            # title uses another product word. Fresh produce still needs a
+            # matching product token, so an unrelated item cannot pass.
+            score = 0.70 + (0.10 * evidence_overlap)
+            match_type = "category_match"
+        elif evidence_overlap >= 0.5:
+            score = 0.68 + (0.04 * evidence_overlap)
+            match_type = "generic_keyword"
+        else:
+            score = 0.45 + (0.15 * evidence_overlap)
+            match_type = "generic_keyword"
 
-    if cat and cat == query_info.category and (token_overlap > 0 or query_info.is_fresh_produce):
-        score = 0.65 + (0.10 * token_overlap)
-        return round(score, 2), "category_match"
+    if has_negative or form_conflict:
+        score = min(score, NEGATIVE_MATCH_SCORE)
+        match_type = "generic_keyword"
 
-    score = 0.45 + (0.15 * token_overlap)
-    return round(score, 2), "generic_keyword"
+    # Blank packaging mockups, design templates and stock illustrations
+    # carry product words but are not photographs of the product: they
+    # never claim exact identity.
+    if match_type == "exact_product" and _has_mockup_evidence(prod_name):
+        score = min(score, MOCKUP_MATCH_SCORE)
+        match_type = "generic_keyword"
+
+    score = max(0.0, min(1.0, score))
+    return round(score, 2), match_type
 
 
 def rank_and_filter_results(
@@ -123,8 +388,9 @@ def rank_and_filter_results(
     limit: int = 5,
 ) -> List[ImageResult]:
     """
-    Scores, assigns match_type, sorts by descending relevance, and trims to limit.
-    Filters out results with very low relevance (< 0.35) or branded results if unbranded_only.
+    Score results, assign match_type, sort by descending relevance and trim to
+    limit. Results below MIN_RELEVANCE_THRESHOLD are dropped, so the returned
+    list and the MongoDB cache use the same relevance contract.
     """
     scored_items: List[ImageResult] = []
 
@@ -136,12 +402,10 @@ def rank_and_filter_results(
         )
 
         if query_info.unbranded_only and not is_unbranded:
-            # Exclude branded items in unbranded_only mode
             continue
 
         relevance, match_type = calculate_relevance(item, query_info)
-        if relevance < 0.35:
-            # Drop unrelated filler
+        if not is_relevant_score(relevance):
             continue
 
         scored_item = ImageResult(
@@ -160,16 +424,24 @@ def rank_and_filter_results(
         )
         scored_items.append(scored_item)
 
-    # Sort primarily by Google Images priority (searched first), then relevance descending
+    # Sort by relevance first; provider identity must not override product relevance.
     scored_items.sort(
         key=lambda x: (
-            1 if "Google Images" in x.source else 0,
             x.relevance,
-            1 if x.is_unbranded and not query_info.brand else 0,
             1 if x.match_type == "exact_product" else (0.8 if x.match_type == "same_brand" else 0.5),
+            1 if x.is_unbranded and not query_info.brand else 0,
             1 if x.thumbnail_url else 0,
         ),
         reverse=True,
     )
 
     return scored_items[:limit]
+
+
+__all__ = [
+    "MIN_RELEVANCE_THRESHOLD",
+    "NEGATIVE_KEYWORDS",
+    "calculate_relevance",
+    "rank_and_filter_results",
+    "tokenize",
+]

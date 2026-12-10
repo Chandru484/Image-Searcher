@@ -7,19 +7,27 @@ from app.services.query_processor import (
     CATEGORY_BEVERAGES_SNACKS,
     CATEGORY_PACKAGED_GROCERIES,
     ProcessedQuery,
+    dedupe_terms,
 )
+
+INDIAN_BRANDS = {
+    "aavin", "idhayam", "aachi", "sakthi", "cothas", "leo", "narasu",
+    "gold winner", "vvd", "anil", "manna", "lion", "grb", "udhaya krishna",
+    "udhaiyam", "naga", "arokya", "hatsun", "bovonto", "kalimark", "sabena",
+    "chandrika", "meera", "gokul santol", "cuticura", "milky mist",
+    "dabur hommade", "tata sampann", "parachute",
+}
 
 
 class OpenFoodFactsProvider(BaseImageProvider):
     name = "Open Food Facts"
 
-    def __init__(self, user_agent: Optional[str] = None, timeout: float = 6.0):
+    def __init__(self, user_agent: Optional[str] = None, timeout: float = 10.0):
         ua = user_agent or os.getenv(
             "OPENFOODFACTS_USER_AGENT",
             "StoreImageFinder/1.0 (contact: info@storeimagefinder.local)",
         )
         super().__init__(user_agent=ua, timeout=timeout)
-        # Dedicated India endpoint for Tamil Nadu & Indian FMCG priority
         self.india_url = "https://in.openfoodfacts.org/cgi/search.pl"
         self.world_url = "https://world.openfoodfacts.org/cgi/search.pl"
 
@@ -27,6 +35,30 @@ class OpenFoodFactsProvider(BaseImageProvider):
         if is_fresh_produce:
             return False
         return category in (CATEGORY_PACKAGED_GROCERIES, CATEGORY_BEVERAGES_SNACKS, "all", "Other")
+
+    def _build_search_terms(self, query: str, query_info: ProcessedQuery) -> List[str]:
+        """Build optimized search terms for Open Food Facts - minimal for speed."""
+        terms = []
+        base = query_info.normalized_query if query_info.normalized_query else query
+        base_lower = base.strip().lower()
+
+        if query_info.brand:
+            brand_lower = query_info.brand.lower()
+            # The normalized query already contains the brand. Never repeat it.
+            if brand_lower in base_lower:
+                terms.append(base_lower)
+            else:
+                terms.append(f"{brand_lower} {base_lower}")
+            if brand_lower in INDIAN_BRANDS:
+                terms.append(f"{base_lower} india")
+        else:
+            terms.append(base_lower)
+
+        # Only 1 extra term for generic queries
+        if not query_info.brand and len(terms) == 1:
+            terms.append(f"{base_lower} food product")
+
+        return dedupe_terms(terms, cap=2)  # Max 2 search terms for speed
 
     async def _fetch(self, client: httpx.AsyncClient, search_term: str, limit: int) -> List[dict]:
         params = {
@@ -42,28 +74,22 @@ class OpenFoodFactsProvider(BaseImageProvider):
             "Accept": "application/json",
         }
 
-        # Try India endpoint first for Tamil Nadu products, fallback to World endpoint
+        # Try India first, then world - only 1 attempt each, no retries on 503
         for base_url in [self.india_url, self.world_url]:
-            for attempt in range(2):
-                try:
-                    response = await client.get(
-                        base_url,
-                        params=params,
-                        headers=headers,
-                        timeout=self.timeout,
-                    )
-                    if response.status_code == 200:
-                        data = response.json()
-                        products = data.get("products", [])
-                        if products:
-                            return products
-                    elif response.status_code in (500, 502, 503, 504):
-                        await asyncio.sleep(0.4)
-                        continue
-                except Exception:
-                    if attempt == 0:
-                        await asyncio.sleep(0.3)
-                        continue
+            try:
+                response = await client.get(
+                    base_url,
+                    params=params,
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    products = data.get("products", [])
+                    if products:
+                        return products
+            except Exception:
+                continue
         return []
 
     async def search(
@@ -74,22 +100,19 @@ class OpenFoodFactsProvider(BaseImageProvider):
         limit: int = 5,
     ) -> List[dict]:
         try:
-            products = await self._fetch(client, query, limit)
+            search_terms = self._build_search_terms(query, query_info)
+            all_products = []
 
-            # Try normalized query (with space-separated glued words like 'milk bikis')
-            if not products and query_info.normalized_query and query_info.normalized_query != query.lower():
-                products = await self._fetch(client, query_info.normalized_query, limit)
-
-            # Try cleaned terms
-            if not products and query_info.cleaned_terms and query_info.cleaned_terms != query.lower():
-                products = await self._fetch(client, query_info.cleaned_terms, limit)
-
-            # Try brand fallback
-            if not products and query_info.brand and query_info.brand.lower() != query.lower():
-                products = await self._fetch(client, query_info.brand, limit)
+            for term in search_terms:
+                if len(all_products) >= limit * 2:
+                    break
+                products = await self._fetch(client, term, limit)
+                for p in products:
+                    if p not in all_products:
+                        all_products.append(p)
 
             results: List[dict] = []
-            for prod in products:
+            for prod in all_products:
                 img_url = (
                     prod.get("image_front_url")
                     or prod.get("image_url")

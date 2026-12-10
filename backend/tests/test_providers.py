@@ -12,6 +12,7 @@ from backend.tests.fixtures.sample_responses import (
     WIKIMEDIA_COMMONS_APPLE,
     OPEN_BEAUTY_FACTS_DOVE,
     OPEN_PRODUCTS_FACTS_SURF_EXCEL,
+    OPENVERSE_APPLE,
 )
 
 
@@ -86,3 +87,18 @@ def test_provider_error_handling_does_not_crash():
 
     results = run_sync(provider.search(client, "Tata Salt", query_info, limit=5))
     assert results == []
+
+
+def test_openverse_parser():
+    provider = OpenverseProvider()
+    query_info = process_query("Apple")
+    client = MockHttpClient(fixture_data=OPENVERSE_APPLE)
+
+    results = run_sync(provider.search(client, "Apple", query_info, limit=5))
+    assert len(results) == 2
+    item = results[0]
+    assert "Apple" in item["product_name"]
+    assert "staticflickr.com" in item["image_url"]
+    assert item["source"] == "Openverse"
+    assert "Creative Commons" in item["license"]
+    assert item["is_unbranded"] is True

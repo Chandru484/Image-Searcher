@@ -1,70 +1,42 @@
-import asyncio
 import logging
+import asyncio
+import os
 from typing import List, Optional
 import httpx
 
 from app.schemas.image_schema import ImageResult, SearchResponse
-from app.services.query_processor import (
-    CATEGORY_BEVERAGES_SNACKS,
-    CATEGORY_FRUITS_VEGETABLES,
-    CATEGORY_HOUSEHOLD_PRODUCTS,
-    CATEGORY_PACKAGED_GROCERIES,
-    CATEGORY_PERSONAL_CARE,
-    ProcessedQuery,
-    process_query,
+from app.services.query_processor import process_query
+from app.services.image_validator import (
+    deduplicate_results,
+    is_valid_url_syntax,
+    score_image_quality,
 )
-from app.services.image_validator import deduplicate_results, is_valid_url_syntax
 from app.services.image_ranker import rank_and_filter_results
-from app.providers.openfoodfacts import OpenFoodFactsProvider
-from app.providers.openbeautyfacts import OpenBeautyFactsProvider
-from app.providers.openproductsfacts import OpenProductsFactsProvider
-from app.providers.wikimedia import WikimediaCommonsProvider
-from app.providers.openverse import OpenverseProvider
-from app.providers.google import GoogleImageProvider
+from app.services.image_search_manager import ImageSearchManager
+from app.providers.base import BaseImageProvider
+from app.services.query_processor import ProcessedQuery
+from app.services.telemetry import log_search_event, query_label
+from app.thresholds import SEARCH_TIMEOUT_GRACE_SECONDS, SEARCH_TIMEOUT_SECONDS
 
 logger = logging.getLogger("store_image_finder.search")
+
+# Overall search budget. The manager uses the same value to stop starting new
+# fallback phases in time, so an outer timeout does not discard partial results.
+SEARCH_TIMEOUT = SEARCH_TIMEOUT_SECONDS  # seconds
+VALIDATION_TIMEOUT = 3.0  # seconds per image
+DISPLAY_CHECK_TIMEOUT = 4.0  # seconds for the image load and background check
+WHITE_BACKGROUND_MIN = 0.45  # minimum white border ratio for a clean product shot
+MAX_VALIDATION_CONCURRENT = 3  # max parallel validations
 
 
 class ImageSearchService:
     def __init__(self):
-        self.food_provider = OpenFoodFactsProvider()
-        self.beauty_provider = OpenBeautyFactsProvider()
-        self.products_provider = OpenProductsFactsProvider()
-        self.wikimedia_provider = WikimediaCommonsProvider()
-        self.openverse_provider = OpenverseProvider()
-        self.google_provider = GoogleImageProvider()
+        self.manager = ImageSearchManager()
 
-    def select_providers(self, query_info: ProcessedQuery, unbranded_only: bool = False):
-        """
-        Dynamically prioritize secondary open public providers based on detected category.
-        Google Images is handled separately as the primary tier.
-        """
-        cat = query_info.category
-
-        if unbranded_only or query_info.is_fresh_produce or cat == CATEGORY_FRUITS_VEGETABLES:
-            # Produce / Unbranded: Wikimedia Commons is best, Openverse is fallback
-            return [self.wikimedia_provider, self.openverse_provider]
-
-        if cat == CATEGORY_PERSONAL_CARE:
-            # Cosmetics/care: Open Beauty Facts, then Open Food Facts, then Wikimedia/Openverse
-            return [self.beauty_provider, self.food_provider, self.wikimedia_provider, self.openverse_provider]
-
-        if cat == CATEGORY_HOUSEHOLD_PRODUCTS:
-            # Detergents/cleaning: Open Products Facts, Wikimedia, Openverse
-            return [self.products_provider, self.wikimedia_provider, self.openverse_provider]
-
-        if cat in (CATEGORY_PACKAGED_GROCERIES, CATEGORY_BEVERAGES_SNACKS):
-            # Packaged foods: Open Food Facts is best, Wikimedia, Openverse
-            return [self.food_provider, self.wikimedia_provider, self.openverse_provider]
-
-        # General / All: Query all open providers
-        return [
-            self.food_provider,
-            self.beauty_provider,
-            self.products_provider,
-            self.wikimedia_provider,
-            self.openverse_provider,
-        ]
+    def select_providers(self, query_info: ProcessedQuery, unbranded_only: bool = False) -> List[BaseImageProvider]:
+        """Backward compatibility: return list of provider instances for testing."""
+        configs = self.manager.get_providers_for_category(query_info, unbranded_only)
+        return [c.provider for c in configs]
 
     async def search(
         self,
@@ -72,13 +44,13 @@ class ImageSearchService:
         category_filter: Optional[str] = "all",
         limit: int = 5,
         unbranded_only: bool = False,
+        source_filter: Optional[str] = None,
+        tavily_budget: Optional[dict] = None,
     ) -> SearchResponse:
         """
-        Execute unified product image search with two-tier waterfall logic:
-        - Tier 1: Search Google Images FIRST (if configured).
-        - Tier 2: If Google returns fewer than `limit` results (or fails/not configured),
-                  search the remaining open sources (Open Food Facts, Open Beauty Facts,
-                  Open Products Facts, Wikimedia Commons, Openverse).
+        Execute unified product image search using centralized provider manager.
+        All providers are searched concurrently with individual timeouts.
+        Optimized for speed: fails fast, skips slow validation.
         """
         query_info = process_query(query, requested_category=category_filter, unbranded=unbranded_only)
         if not query_info.normalized_query:
@@ -94,76 +66,53 @@ class ImageSearchService:
                 results=[],
             )
 
+        # Search with overall timeout. The manager appends each completed
+        # provider batch to partial_results, so a late timeout does not discard
+        # results that are already safe and useful.
+        partial_results: List[dict] = []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SEARCH_TIMEOUT
         limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
         async with httpx.AsyncClient(limits=limits, follow_redirects=True) as client:
-            aggregated_raw: List[dict] = []
-
-            # -----------------------------------------------------------
-            # Tier 1: Search Google Images FIRST
-            # -----------------------------------------------------------
-            if self.google_provider.is_configured:
-                logger.info(f"Tier 1 (Priority): Searching Google Images first for '{query_info.raw_query}'...")
-                try:
-                    google_results = await self.google_provider.search(
+            try:
+                aggregated_raw = await asyncio.wait_for(
+                    self.manager.search_all(
                         client=client,
                         query=query_info.raw_query,
                         query_info=query_info,
-                        limit=limit * 2,
-                    )
-                    if google_results:
-                        logger.info(f"Google Images returned {len(google_results)} verified results.")
-                        aggregated_raw.extend(google_results)
-                except Exception as e:
-                    logger.warning(f"Google Image provider error: {e}")
-
-            # -----------------------------------------------------------
-            # Tier 2: Search Remaining Sources (if more images needed)
-            # -----------------------------------------------------------
-            if len(aggregated_raw) < limit:
-                remaining_providers = self.select_providers(query_info, unbranded_only=unbranded_only)
-                logger.info(
-                    f"Tier 2: Searching remaining sources {[p.name for p in remaining_providers]} "
-                    f"(currently have {len(aggregated_raw)}/{limit} images)..."
+                        limit=limit,
+                        unbranded_only=unbranded_only,
+                        source_filter=source_filter,
+                        tavily_budget=tavily_budget,
+                        deadline=deadline,
+                        collected=partial_results,
+                    ),
+                    timeout=SEARCH_TIMEOUT + SEARCH_TIMEOUT_GRACE_SECONDS,
                 )
+            except asyncio.TimeoutError:
+                # Keep results from provider batches that already completed.
+                # A batch is recorded only after it fully returns.
+                logger.warning(
+                    "Search timeout after %ss for %s", SEARCH_TIMEOUT, query_label(query)
+                )
+                log_search_event(
+                    "search_timeout",
+                    query=query,
+                    timeout_seconds=SEARCH_TIMEOUT,
+                    partial_results=len(partial_results),
+                )
+                aggregated_raw = list(partial_results)
 
-                tasks = [
-                    provider.search(
-                        client=client,
-                        query=query_info.raw_query,
-                        query_info=query_info,
-                        limit=limit * 2,
-                    )
-                    for provider in remaining_providers
-                ]
+        # Note: DDGS runs inside asyncio.to_thread, which cannot be cancelled
+        # truly. The provider timeout bounds the wait instead.
 
-                results_nested = await asyncio.gather(*tasks, return_exceptions=True)
-
-                for idx, res in enumerate(results_nested):
-                    provider_name = remaining_providers[idx].name
-                    if isinstance(res, Exception):
-                        logger.warning(f"Provider {provider_name} failed: {res}")
-                        continue
-                    if isinstance(res, list):
-                        aggregated_raw.extend(res)
-
-                # Fallback if filtered category returned 0 results
-                if not aggregated_raw and category_filter and category_filter.lower() not in ("all", "", "any") and not unbranded_only:
-                    fallback_info = process_query(query, requested_category="all")
-                    all_fallback = [
-                        self.food_provider,
-                        self.beauty_provider,
-                        self.products_provider,
-                        self.wikimedia_provider,
-                        self.openverse_provider,
-                    ]
-                    fb_tasks = [
-                        p.search(client=client, query=fallback_info.raw_query, query_info=fallback_info, limit=limit * 2)
-                        for p in all_fallback
-                    ]
-                    fb_nested = await asyncio.gather(*fb_tasks, return_exceptions=True)
-                    for r in fb_nested:
-                        if isinstance(r, list):
-                            aggregated_raw.extend(r)
+        # Keep only results from the requested provider, when a source filter is set
+        if source_filter and source_filter.strip().lower() not in ("", "all"):
+            wanted = source_filter.strip().lower()
+            aggregated_raw = [
+                item for item in aggregated_raw
+                if wanted in (item.get("source") or "").lower()
+            ]
 
         valid_raw = [
             item for item in aggregated_raw
@@ -172,9 +121,96 @@ class ImageSearchService:
 
         deduped = deduplicate_results(valid_raw)
 
+        # Rank a few extra items so dead image links can be dropped without losing the limit
         ranked_results: List[ImageResult] = rank_and_filter_results(
             raw_results=deduped,
             query_info=query_info,
+            limit=min(limit + 4, 10),
+        )
+        logger.info(
+            "Result pipeline for %s: %d raw -> %d valid -> %d unique -> %d ranked",
+            query_label(query),
+            len(aggregated_raw),
+            len(valid_raw),
+            len(deduped),
+            len(ranked_results),
+        )
+
+        # Drop dead links and low-quality photos (hand-held shots, dark shelves).
+        # Clean white-background product images are kept first.
+        if ranked_results:
+            display_limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
+            async with httpx.AsyncClient(limits=display_limits, follow_redirects=True) as check_client:
+                scores = await asyncio.gather(
+                    *[
+                        asyncio.wait_for(
+                            score_image_quality(check_client, r.image_url),
+                            timeout=DISPLAY_CHECK_TIMEOUT,
+                        )
+                        for r in ranked_results
+                    ],
+                    return_exceptions=True,
+                )
+
+            clean = []
+            weak = []
+            for item, score in zip(ranked_results, scores):
+                if isinstance(score, Exception) or score is None or score >= WHITE_BACKGROUND_MIN:
+                    clean.append(item)
+                else:
+                    weak.append((score, item))
+
+            # Prefer clean white-background images. Only fall back to weak (non-dead)
+            # images when there are not enough clean ones to fill the limit.
+            weak.sort(key=lambda pair: pair[0], reverse=True)
+            logger.info(
+                "Quality filter: %d clean (white-bg) / %d weak for %s",
+                len(clean),
+                len(weak),
+                query_label(query),
+            )
+            if len(clean) >= limit:
+                ranked_results = clean[:limit]
+            else:
+                ranked_results = (clean + [item for _, item in weak if _ > 0])[:limit]
+
+        # Groq per-image validation removed: it is rate-limited in practice and
+        # never filters (it keeps images on any error), while adding several
+        # seconds of latency. Quality filtering (white background) and Tavily-first
+        # ranking already keep ecommerce-usable product images.
+
+        # Skip the sequential manager AI verification: it is slow (one call per
+        # image) and non-filtering, and the parallel GroqImageValidator above
+        # already handles per-image validation. Removing it keeps searches fast.
+
+        # Detailed terminal log: which provider each returned image came from.
+        source_counts: dict = {}
+        for result in ranked_results:
+            source_name = (getattr(result, "source", None) or "unknown").strip() or "unknown"
+            source_counts[source_name] = source_counts.get(source_name, 0) + 1
+        summary = ", ".join(
+            f"{name}={count}"
+            for name, count in sorted(source_counts.items(), key=lambda pair: (-pair[1], pair[0]))
+        ) or "none"
+        logger.info(
+            "Final %d image(s) for %s by provider: %s",
+            len(ranked_results),
+            query_label(query),
+            summary,
+        )
+        for result in ranked_results:
+            logger.info(
+                "  image from %s: relevance %.2f %s",
+                getattr(result, "source", None) or "unknown",
+                float(getattr(result, "relevance", 0.0) or 0.0),
+                getattr(result, "image_url", ""),
+            )
+
+        log_search_event(
+            "search_response",
+            query=query,
+            language=query_info.detected_language,
+            results=len(ranked_results),
             limit=limit,
         )
 

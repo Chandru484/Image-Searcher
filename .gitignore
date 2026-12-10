@@ -59,3 +59,35 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
+
+
+/tests/
+/scratch/
+/fixtures/
+
+# Local experiments & generated test artifacts (root only)
+/tests/
+/fixtures/
+/scratch/
+/test_batch.py
+/verify_tn_suite.py
+
+# Generated fixtures/cache (safe to ignore anywhere)
+**/fixtures/generated/
+**/fixtures/output/
+.pytest_cache/
+__pycache__/
+*.pyc
+.coverage
+htmlcov/
+# Tool/agent local state
+.kilo/
+
+# Python tool caches
+.mypy_cache/
+.ruff_cache/
+
+# Misc local files
+*.orig
+*.rej
+*.local

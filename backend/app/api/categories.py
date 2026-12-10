@@ -4,8 +4,10 @@ from app.services.query_processor import (
     CATEGORY_PACKAGED_GROCERIES,
     CATEGORY_FRUITS_VEGETABLES,
     CATEGORY_PERSONAL_CARE,
+    CATEGORY_BABY_CARE,
     CATEGORY_HOUSEHOLD_PRODUCTS,
     CATEGORY_BEVERAGES_SNACKS,
+    CATEGORY_FROZEN_RTE,
     CATEGORY_OTHER,
 )
 
@@ -37,6 +39,12 @@ CATEGORIES_DATA = [
         examples=["Dove Soap", "Colgate", "Nivea Cream", "Head & Shoulders"],
     ),
     CategoryItem(
+        id="baby_care",
+        label=CATEGORY_BABY_CARE,
+        description="Baby diapers, wipes, toiletries, formula and feeding products",
+        examples=["Diapers", "Baby Wipes", "Cerelac", "Formula Milk"],
+    ),
+    CategoryItem(
         id="household_products",
         label=CATEGORY_HOUSEHOLD_PRODUCTS,
         description="Laundry detergents, surface cleaners, dishwash bars, and insect repellents",
@@ -47,6 +55,12 @@ CATEGORIES_DATA = [
         label=CATEGORY_BEVERAGES_SNACKS,
         description="Biscuits, soft drinks, tea, coffee, wafers, chips, and confectionery",
         examples=["Parle-G", "Pepsi", "Lay's", "Nescafe", "Coca-Cola"],
+    ),
+    CategoryItem(
+        id="frozen_and_ready_to_eat",
+        label=CATEGORY_FROZEN_RTE,
+        description="Frozen vegetables, frozen snacks, ready meals and instant foods",
+        examples=["Frozen Peas", "Frozen Parotta", "Ready Meal", "Momos"],
     ),
     CategoryItem(
         id="other",

@@ -7,6 +7,7 @@ class SavedProduct(Base):
     __tablename__ = "saved_products"
 
     id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(String(36), nullable=True, index=True)
     product_name = Column(String(255), nullable=False, index=True)
     brand = Column(String(255), nullable=True, index=True)
     category = Column(String(100), nullable=False, index=True)

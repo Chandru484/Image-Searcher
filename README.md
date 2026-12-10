@@ -1,6 +1,6 @@
 # StoreImage Finder 🛒
 
-**StoreImage Finder** is a departmental store product image search engine and catalogue builder designed for store owners, retail employees, and inventory managers. It retrieves **genuine, real-world product photographs** from open public repositories (Open Food Facts, Wikimedia Commons, Open Beauty Facts, Open Products Facts, and Openverse) using asynchronous requests, intelligent query processing, URL validation, and deterministic relevance ranking.
+**StoreImage Finder** is a departmental store product image search engine and catalogue builder designed for store owners, retail employees, and inventory managers. It retrieves **genuine, real-world product photographs** from open public repositories (DDGS, Open Food Facts, Open Beauty Facts, Open Products Facts, Openverse, and Tavily, when enabled) using asynchronous requests, intelligent query processing, URL validation, and deterministic relevance ranking.
 
 > **Key Rule**: StoreImage Finder never fabricates product names, brands, licenses, or image URLs, and never uses AI generation as a substitute for authentic product packaging photos.
 
@@ -12,12 +12,14 @@
 - **Multilingual & Tanglish Search (NEW)**: Search in **English**, **Tamil** (e.g. தக்காளி, ஆப்பிள், டாடா உப்பு), or **Tanglish** (e.g. *thakkali*, *vengayam*, *Tata uppu*, *Dove soapu*). Automatically translated to English with detected language badges.
 - **8 GB RAM Friendly**: Extremely lightweight Python backend and React frontend. Zero dependency on heavy local LLMs or paid AI subscriptions.
 - **Intelligent Query Understanding**: Automatically detects brand names (e.g., *Tata*, *Aashirvaad*, *Parle*, *Dove*, *Colgate*, *Surf Excel*, *Pepsi*) and categorizes queries (Packaged Groceries, Fruits & Vegetables, Personal Care, Household Products, Beverages & Snacks).
-- **Deterministic Multi-Tier Ranking**:
-  - `exact_product` (0.95 – 1.00): Exact product name and brand match.
-  - `exact_product` (0.90 – 0.95): Exact item name match (e.g., *Apple*, *Tomato*, *Banana*).
-  - `same_brand` (0.80 – 0.89): Same brand in the appropriate category.
-  - `category_match` (0.65 – 0.79): Relevant departmental category match.
-  - `generic_keyword` (0.40 – 0.64): Generic keyword match.
+- **Deterministic Multi-Tier Ranking with one relevance contract**:
+  - `exact_product`: Exact product name and brand match (0.95 – 1.00), or exact item name match (0.90 – 0.95).
+  - `same_brand`: Same brand in the appropriate category (0.80 – 0.89).
+  - `category_match`: Relevant departmental category match (0.85 and above for brandless photos).
+  - `generic_keyword`: Keyword or category evidence match.
+  - **Minimum relevance is 0.70** (`MIN_RELEVANCE_THRESHOLD`). A score equal to 0.70 is accepted. The same 0.70 contract applies to ranking, fallback counting, cache storage and cache retrieval.
+  - A plain product query rejects a different product form (for example *tomato* rejects *tomato ketchup*). An explicit form (*tomato ketchup*) is allowed.
+  - A branded query rejects a different explicit brand, even when the provider has no brand metadata but the title names another known brand.
 - **Deduplication & Image Validation**: Normalizes URLs, strips tracking query parameters, removes visual and URL duplicates, and verifies format syntax.
 - **Fault-Tolerant Provider Routing**: Each provider executes independently via `asyncio.gather`. If one provider encounters network timeout or rate limits, other providers still succeed.
 - **Catalogue & Offline Database**: Saves chosen products to a local SQLite database using SQLAlchemy, preserving provider name, source page link, original license terms, and author attribution.
@@ -41,8 +43,9 @@ store-image-finder/
 │   │   │   ├── openfoodfacts.py     # Packaged groceries & beverages provider
 │   │   │   ├── openbeautyfacts.py   # Personal care, cosmetics & soap provider
 │   │   │   ├── openproductsfacts.py # Household & consumer goods provider
-│   │   │   ├── wikimedia.py         # Fruits, vegetables & commodities provider
-│   │   │   └── openverse.py         # Openverse CC images fallback provider
+│   │   │   ├── ddgs.py              # DDGS image search provider (first)
+│   │   │   ├── openverse.py         # Openverse CC images fallback provider
+│   │   │   └── tavily.py            # Tavily image provider (disabled by default)
 │   │   ├── services/
 │   │   │   ├── query_processor.py   # Brand extraction & category classification
 │   │   │   ├── image_search.py      # Unified concurrent search orchestrator
@@ -97,11 +100,15 @@ store-image-finder/
 
 | Provider | Target Departments | API Endpoint | License / Attribution |
 | :--- | :--- | :--- | :--- |
+| **DDGS** | General web image search (primary) | DuckDuckGo Search (`ddgs` library) | DDGS search engine |
 | **Open Food Facts** | Packaged Groceries, Food, Snacks, Beverages | `world.openfoodfacts.org/cgi/search.pl` | ODbL / Database Contents License (DbCL), CC BY-SA photos |
 | **Open Beauty Facts** | Soaps, Shampoos, Cosmetics, Personal Care | `world.openbeautyfacts.org/cgi/search.pl` | ODbL / CC BY-SA |
-| **Open Products Facts**| Detergents, Cleaning, Household Consumer Goods | `world.openproductsfacts.org/cgi/search.pl` | ODbL / CC BY-SA |
-| **Wikimedia Commons** | Fruits, Vegetables, Fresh Produce, Commodities | `commons.wikimedia.org/w/api.php` | Creative Commons (CC BY, CC BY-SA, CC0, Public Domain) |
+| **Open Products Facts** | Detergents, Cleaning, Household Consumer Facts | `world.openproductsfacts.org/cgi/search.pl` | ODbL / CC BY-SA |
 | **Openverse** | Additional open CC images fallback | `api.openverse.org/v1/images/` | Creative Commons (CC BY, CC0, PDM) |
+| **Tavily** | Web image search (fallback, budget-controlled) | Tavily Search API (tavily-python SDK) | Tavily |
+
+Provider order: DDGS, Open Food Facts, Open Beauty Facts, Open Products Facts, Openverse, Tavily.
+Note: images from DDGS search engine are preferred. Wikimedia Commons is disabled and not run automatically. Tavily is disabled by default; it only runs when enabled and within its request budget.
 
 ---
 
@@ -197,11 +204,12 @@ All tests are implemented using **Pytest** with comprehensive coverage of:
 - Provider error and timeout resilience.
 - Full SQLite Catalogue CRUD flow (save, retrieve all, get by ID, delete).
 
-Run all 36 unit tests:
+Run the test suite:
 ```powershell
-.\.venv\Scripts\python.exe -m pytest backend/tests -v
+.\.venv\Scripts\python.exe -m pytest backend/tests/ -q
+.\.venv\Scripts\python.exe -m pytest backend/ -q
 ```
-**Test Result**: `36 passed in 0.14s` ✅
+All tests must pass. Do not hard-code a test count in this file; the suite grows.
 
 ---
 
@@ -235,3 +243,15 @@ StoreImage Finder complies with external provider terms of service:
 - Preserves creator names and license strings (ODbL, CC BY-SA, CC BY, CC0, Public Domain).
 - Provides direct links back to original provider product pages.
 - Does not scrape or bypass provider endpoints.
+
+---
+
+## 🚀 Production Deployment
+
+1. **Environment**: copy `.env.example` to `.env` and set `APP_ENV=production`.
+2. **Required secrets**: set `API_KEY_HASH_SECRET` (random, >=32 chars), `API_KEY_SECRETS` + `API_KEY_CURRENT_GENERATION` (or single `API_KEY_HASH_SECRET`), `TELEMETRY_HASH_SECRET` (independent random secret), and `MONGODB_URI` if using MongoDB.
+3. **CORS**: set `ALLOWED_ORIGINS` to the exact frontend origin(s), e.g. `https://app.example.com`. In production an empty value allows **no** origins (fail-closed).
+4. **Providers**: DDGS-first order is default; Tavily stays disabled (`TAVILY_ENABLED=false`) unless explicitly enabled with a key. AI verification and CLIP stay disabled unless configured.
+5. **Run**: `uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000` (no `--reload`). Build the frontend with `npm run build` and serve `frontend/dist` behind the same or a separate origin.
+6. **Health check**: `GET /health` returns provider/database status for load balancers.
+7. **Startup guards**: production startup fails closed if `API_KEY_HASH_SECRET` is missing, API keys are disabled, or the secret registry is invalid.

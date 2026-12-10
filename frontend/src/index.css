@@ -286,6 +286,22 @@ body {
   border-color: #0f172a;
 }
 
+/* Source Filters */
+.source-filter-wrap {
+  margin-bottom: 0.5rem;
+}
+
+.source-filter-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 0.5rem;
+}
+
+.source-filter-wrap .category-filter-bar {
+  margin-bottom: 1rem;
+}
+
 /* Results Info Bar */
 .results-info-bar {
   display: flex;

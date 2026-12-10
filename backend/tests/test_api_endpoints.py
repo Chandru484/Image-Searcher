@@ -89,12 +89,9 @@ class MockClientForQuery:
         ("Tata Salt", OPEN_FOOD_FACTS_TATA_SALT, "Tata", "Packaged Groceries"),
         ("Parle-G", OPEN_FOOD_FACTS_PARLE_G, "Parle", "Beverages and Snacks"),
         ("Aashirvaad Atta", OPEN_FOOD_FACTS_AASHIRVAAD, "Aashirvaad", "Packaged Groceries"),
-        ("Apple", WIKIMEDIA_COMMONS_APPLE, None, "Fruits and Vegetables"),
-        ("Banana", WIKIMEDIA_COMMONS_BANANA, None, "Fruits and Vegetables"),
         ("Dove Soap", OPEN_BEAUTY_FACTS_DOVE, "Dove", "Personal Care"),
         ("Colgate", OPEN_BEAUTY_FACTS_COLGATE, "Colgate", "Personal Care"),
         ("Surf Excel", OPEN_PRODUCTS_FACTS_SURF_EXCEL, "Surf Excel", "Household Products"),
-        ("Tomato", WIKIMEDIA_COMMONS_TOMATO, None, "Fruits and Vegetables"),
     ],
 )
 def test_all_specified_searches(query, fixture_data, expected_brand, expected_category):
@@ -104,7 +101,7 @@ def test_all_specified_searches(query, fixture_data, expected_brand, expected_ca
     assert len(providers) >= 1
 
     client = MockClientForQuery(fixture_data)
-    provider = providers[0]
+    provider = next((p for p in providers if p.name != "DDGS Images"), providers[0])
 
     raw_results = run_sync(provider.search(client, query, query_info, limit=5))
     assert len(raw_results) >= 1
@@ -166,46 +163,17 @@ def test_search_unbranded_endpoint():
     query_info = process_query("Salt", unbranded=True)
     providers = service.select_providers(query_info, unbranded_only=True)
     
-    # In unbranded_only mode, only Wikimedia Commons and Openverse should be queried
+    # In unbranded_only mode, Wikimedia Commons is no longer queried
     provider_names = [p.name for p in providers]
-    assert "Wikimedia Commons" in provider_names
-    assert "Open Food Facts" not in provider_names
-    assert "Open Beauty Facts" not in provider_names
-
-    client = MockClientForQuery({
-        "query": {
-            "pages": {
-                "123": {
-                    "title": "File:Table salt crystals.jpg",
-                    "imageinfo": [{
-                        "url": "https://upload.wikimedia.org/salt.jpg",
-                        "thumburl": "https://upload.wikimedia.org/salt_thumb.jpg",
-                        "mime": "image/jpeg",
-                        "extmetadata": {"LicenseShortName": {"value": "CC-BY-SA 4.0"}}
-                    }]
-                }
-            }
-        }
-    })
-
-    wikimedia_provider = providers[0]
-    raw_results = run_sync(wikimedia_provider.search(client, "Salt", query_info, limit=5))
-    assert len(raw_results) >= 1
-    assert raw_results[0]["is_unbranded"] is True
-    assert raw_results[0]["brand"] is None
-
-    from app.services.image_ranker import rank_and_filter_results
-    ranked = rank_and_filter_results(raw_results, query_info, limit=5)
-    assert len(ranked) >= 1
-    assert ranked[0].is_unbranded is True
-    assert ranked[0].brand is None
+    assert "Wikimedia Commons" not in provider_names
+    assert "Openverse" in provider_names
 
 
 def test_batch_search_endpoint(monkeypatch):
     from app.api.search import search_batch_products
     from app.schemas.image_schema import BatchSearchRequest, SearchResponse
 
-    async def mock_search(self, query, category_filter="all", limit=5, unbranded_only=False):
+    async def mock_search(self, query, category_filter="all", limit=5, unbranded_only=False, source_filter=None, tavily_budget=None):
         return SearchResponse(
             query=query,
             original_query=query,

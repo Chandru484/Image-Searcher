@@ -197,3 +197,35 @@ OPEN_PRODUCTS_FACTS_SURF_EXCEL = {
         }
     ],
 }
+
+OPENVERSE_APPLE = {
+    "result_count": 2,
+    "results": [
+        {
+            "identifier": "abc123",
+            "title": "Red Apple",
+            "creator": "Abeles photographer",
+            "creator_url": "https://example.com/creator/abeles",
+            "url": "https://live.staticflickr.com/123/abc123.jpg",
+            "thumbnail": "https://live.staticflickr.com/123/abc123_m.jpg",
+            "license": "CC BY",
+            "license_version": "4.0",
+            "source": "flickr.com",
+            "foreign_landing_url": "https://flickr.com/photos/abeles/123",
+            "attribution": "Red Apple by Abeles photographer, CC BY 4.0",
+        },
+        {
+            "identifier": "def456",
+            "title": "Green Apple on Tree",
+            "creator": "Nature photographer",
+            "creator_url": "https://example.com/creator/nature",
+            "url": "https://live.staticflickr.com/456/def456.jpg",
+            "thumbnail": "https://live.staticflickr.com/456/def456_m.jpg",
+            "license": "CC BY-SA",
+            "license_version": "4.0",
+            "source": "flickr.com",
+            "foreign_landing_url": "https://flickr.com/photos/nature/456",
+            "attribution": "Green Apple on Tree by Nature photographer, CC BY-SA 4.0",
+        },
+    ],
+}

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import SearchBar from "../components/SearchBar";
 import CategoryFilter from "../components/CategoryFilter";
+import SourceFilter from "../components/SourceFilter";
 import ImageGallery from "../components/ImageGallery";
 import { searchImages } from "../services/api";
 import { AlertCircle, ShoppingBag, Search } from "lucide-react";
@@ -14,6 +15,7 @@ export default function Home({
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [unbrandedOnly, setUnbrandedOnly] = useState(false);
+  const [source, setSource] = useState("all");
   const [isLoading, setIsLoading] = useState(false);
   const [searchResponse, setSearchResponse] = useState(null);
   const [error, setError] = useState(null);
@@ -24,7 +26,8 @@ export default function Home({
   const executeSearch = async (
     searchQuery,
     categoryFilter = category,
-    unbranded = unbrandedOnly
+    unbranded = unbrandedOnly,
+    sourceFilter = source
   ) => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
@@ -33,7 +36,7 @@ export default function Home({
     setError(null);
 
     try {
-      const data = await searchImages(trimmed, categoryFilter, 5, unbranded);
+      const data = await searchImages(trimmed, categoryFilter, 5, unbranded, sourceFilter);
       setSearchResponse(data);
     } catch (err) {
       console.error("Search error:", err);
@@ -64,7 +67,14 @@ export default function Home({
   const handleToggleUnbranded = (newUnbranded) => {
     setUnbrandedOnly(newUnbranded);
     if (query.trim()) {
-      executeSearch(query, category, newUnbranded);
+      executeSearch(query, category, newUnbranded, source);
+    }
+  };
+
+  const handleSourceSelect = (newSource) => {
+    setSource(newSource);
+    if (query.trim()) {
+      executeSearch(query, category, unbrandedOnly, newSource);
     }
   };
 
@@ -101,6 +111,11 @@ export default function Home({
         <CategoryFilter
           selectedCategory={category}
           onSelectCategory={handleCategorySelect}
+        />
+
+        <SourceFilter
+          selectedSource={source}
+          onSelectSource={handleSourceSelect}
         />
 
         {/* Unbranded Mode Active Banner */}

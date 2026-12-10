@@ -2,18 +2,19 @@ import os
 import re
 import logging
 from typing import Optional, List, Dict, Any, Union
-from datetime import datetime
+from datetime import datetime, timezone
 from bson import ObjectId
 from pymongo import MongoClient, UpdateOne
 from pymongo.collection import Collection
 from pymongo.database import Database
+
+from app.thresholds import MIN_RELEVANCE_THRESHOLD
 
 logger = logging.getLogger("store_image_finder.mongodb")
 
 MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://localhost:27017/")
 MONGODB_DB_NAME = os.getenv("MONGODB_DATABASE", "image_search_db")
 MONGODB_COLLECTION_NAME = os.getenv("MONGODB_COLLECTION", "Image_Search")
-MIN_RELEVANCE_THRESHOLD = float(os.getenv("MIN_RELEVANCE_THRESHOLD", "0.70"))
 
 _mongo_client: Optional[MongoClient] = None
 
@@ -88,25 +89,71 @@ def clean_mongo_doc(data: dict) -> dict:
     return cleaned
 
 
-def is_relevant_image(item: dict) -> bool:
+def _legacy_relevance(entry: dict, query_info):
     """
-    Return True only if the image result meets strict relevance criteria.
-    Filters out low relevance scores and generic fallbacks.
+    Score a legacy record that has no stored relevance value.
+    Returns a score at or above the threshold, or None when the record has too
+    little metadata to verify it safely. Never claims 0.70 without evidence.
     """
+    if query_info is None:
+        return None
+    if not entry.get("image_url") or not entry.get("product_name"):
+        return None
     try:
-        rel = float(item.get("relevance", 0.0))
-    except (TypeError, ValueError):
-        rel = 0.0
+        from app.services.image_ranker import calculate_relevance
 
-    match_type = str(item.get("match_type", ""))
+        # Use the live query category. Stored category metadata can be stale.
+        rescored_entry = dict(entry)
+        live_category = getattr(query_info, "category", "") or ""
+        if live_category:
+            rescored_entry["category"] = live_category
 
-    if rel < MIN_RELEVANCE_THRESHOLD:
-        return False
+        score, _match_type = calculate_relevance(rescored_entry, query_info)
+    except Exception:
+        return None
+    if float(score) < MIN_RELEVANCE_THRESHOLD:
+        return None
+    return float(score)
 
-    if match_type == "generic_keyword" and rel < 0.75:
-        return False
 
-    return True
+def filter_cached_images(
+    images: List[Any],
+    limit: int = 5,
+    query_info=None,
+) -> List[dict]:
+    """
+    Apply the relevance contract and the requested limit to cached images.
+    Current records with relevance below the threshold are not returned.
+    Legacy records without a relevance value are re-scored from stored
+    metadata when a query is available. A legacy record that cannot be scored
+    safely is treated as a cache miss.
+    """
+    if not images:
+        return []
+    max_items = max(1, int(limit))
+    kept: List[dict] = []
+    for img in images:
+        if isinstance(img, dict):
+            entry = img
+        else:
+            entry = img.model_dump() if hasattr(img, "model_dump") else dict(img)
+        if "relevance" in entry:
+            try:
+                if float(entry.get("relevance")) < MIN_RELEVANCE_THRESHOLD:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            kept.append(entry)
+        else:
+            legacy_score = _legacy_relevance(entry, query_info)
+            if legacy_score is None:
+                continue
+            rescored = dict(entry)
+            rescored["relevance"] = round(legacy_score, 2)
+            kept.append(rescored)
+        if len(kept) >= max_items:
+            break
+    return kept
 
 
 def init_mongo_indexes():
@@ -124,11 +171,20 @@ def init_mongo_indexes():
             logger.warning(f"Notice: MongoDB index setup: {e}")
 
 
-def serialize_mongo_doc(doc: dict) -> dict:
+class MongoDocument(dict):
+    """Dict subclass that allows attribute access to keys."""
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(f"'MongoDocument' object has no attribute '{name}'")
+
+
+def serialize_mongo_doc(doc: dict) -> MongoDocument:
     """Format MongoDB document so _id is exposed as string 'id' for API responses."""
     if not doc:
-        return {}
-    res = dict(doc)
+        return MongoDocument()
+    res = MongoDocument(doc)
     if "_id" in res:
         res["id"] = str(res["_id"])
         del res["_id"]
@@ -139,10 +195,14 @@ def find_cached_search(
     query: str,
     normalized_query: str,
     unbranded_only: bool = False,
+    category: Optional[str] = None,
 ) -> Optional[dict]:
     """
     Retrieve previously stored search results for a product directly from MongoDB.
     Checks normalized query, original query, and translated query.
+
+    When category is given, only a record with exactly that canonical category
+    is returned, so a cache hit cannot cross category boundaries.
     """
     coll = get_image_search_collection()
     if coll is None:
@@ -164,10 +224,16 @@ def find_cached_search(
         ]
     }
 
+    if category and category.strip().lower() not in ("", "all", "any"):
+        filter_query["$and"].append({"category": category.strip()})
+
     try:
         doc = coll.find_one(filter_query)
         if doc and doc.get("images"):
-            logger.info(f"[MongoDB Cache HIT] Retrieved '{clean_q}' directly from MongoDB ({len(doc['images'])} images)")
+            logger.info(
+                "[MongoDB Cache HIT] Retrieved %d image(s) directly from MongoDB",
+                len(doc["images"]),
+            )
             return doc
     except Exception as e:
         logger.warning(f"Notice on MongoDB cache lookup: {e}")
@@ -191,8 +257,6 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
 
     for img in raw_images:
         img_dict = img if isinstance(img, dict) else (img.model_dump() if hasattr(img, "model_dump") else dict(img))
-        if not is_relevant_image(img_dict):
-            continue
 
         raw_img_doc = {
             "product_name": img_dict.get("product_name"),
@@ -209,8 +273,16 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
             "is_unbranded": bool(img_dict.get("is_unbranded", False)),
         }
         clean_img = clean_mongo_doc(raw_img_doc)
-        if clean_img.get("image_url"):
-            cleaned_images.append(clean_img)
+        if not clean_img.get("image_url"):
+            continue
+        # Only cache images that meet the relevance contract.
+        if "relevance" in clean_img:
+            try:
+                if float(clean_img["relevance"]) < MIN_RELEVANCE_THRESHOLD:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        cleaned_images.append(clean_img)
 
     if not cleaned_images:
         return False
@@ -232,24 +304,26 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
         "unbranded_only": unbranded,
         "total_results": len(cleaned_images),
         "images": cleaned_images,
-        "updated_at": datetime.utcnow(),
+        "updated_at": datetime.now(timezone.utc),
     }
     doc = clean_mongo_doc(raw_doc)
 
     try:
         coll.update_one(
             {"normalized_query": norm_q, "unbranded_only": unbranded},
-            {"$set": doc, "$setOnInsert": {"created_at": datetime.utcnow()}},
+            {"$set": doc, "$setOnInsert": {"created_at": datetime.now(timezone.utc)}},
             upsert=True,
         )
-        logger.info(f"Stored {len(cleaned_images)} images for '{search_data.get('query')}' in MongoDB Image_Search collection")
+        logger.info(
+            "Stored %d images in MongoDB Image_Search collection", len(cleaned_images)
+        )
         return True
     except Exception as e:
         logger.warning(f"Error saving search response to MongoDB: {e}")
         return False
 
 
-def save_product_to_mongo(payload: dict) -> dict:
+def save_product_to_mongo(payload: dict, tenant_id: str = None) -> dict:
     """Save an individual product to MongoDB."""
     coll = get_image_search_collection()
     if coll is None:
@@ -269,33 +343,84 @@ def save_product_to_mongo(payload: dict) -> dict:
         "relevance": payload.get("relevance", 1.0),
         "is_unbranded": bool(payload.get("is_unbranded", False)),
         "local_image_path": payload.get("local_image_path"),
-        "updated_at": datetime.utcnow(),
+        "updated_at": datetime.now(timezone.utc),
     }
     doc = clean_mongo_doc(raw_doc)
+    if tenant_id:
+        doc["tenant_id"] = tenant_id
     image_url = doc.get("image_url")
     if not image_url:
         return {}
 
+    filt = {"image_url": image_url}
+    if tenant_id:
+        filt["tenant_id"] = tenant_id
     res = coll.find_one_and_update(
-        {"image_url": image_url},
-        {"$set": doc, "$setOnInsert": {"created_at": datetime.utcnow()}},
+        filt,
+        {"$set": doc, "$setOnInsert": {"created_at": datetime.now(timezone.utc)}},
         upsert=True,
         return_document=True,
     )
     return serialize_mongo_doc(res)
 
 
+def bulk_save_products_to_mongo(products: List[dict]) -> int:
+    """Save multiple products to MongoDB. Returns count of saved/updated documents."""
+    coll = get_image_search_collection()
+    if coll is None:
+        return 0
+
+    saved_count = 0
+    for payload in products:
+        raw_doc = {
+            "product_name": payload.get("product_name"),
+            "brand": payload.get("brand"),
+            "category": payload.get("category", "Other"),
+            "image_url": payload.get("image_url"),
+            "thumbnail_url": payload.get("thumbnail_url"),
+            "source": payload.get("source", "Unknown"),
+            "source_url": payload.get("source_url"),
+            "license": payload.get("license"),
+            "creator": payload.get("creator"),
+            "match_type": payload.get("match_type"),
+            "relevance": payload.get("relevance", 1.0),
+            "is_unbranded": bool(payload.get("is_unbranded", False)),
+            "local_image_path": payload.get("local_image_path"),
+            "updated_at": datetime.now(timezone.utc),
+        }
+        doc = clean_mongo_doc(raw_doc)
+        image_url = doc.get("image_url")
+        if not image_url:
+            continue
+
+        try:
+            coll.find_one_and_update(
+                {"image_url": image_url},
+                {"$set": doc, "$setOnInsert": {"created_at": datetime.now(timezone.utc)}},
+                upsert=True,
+                return_document=True,
+            )
+            saved_count += 1
+        except Exception as e:
+            logger.warning(f"Error saving product to MongoDB: {e}")
+
+    return saved_count
+
+
 def get_saved_products_from_mongo(
     skip: int = 0,
     limit: int = 100,
     category: Optional[str] = None,
+    tenant_id: str = None,
 ) -> List[dict]:
     """Retrieve saved products or queries from MongoDB."""
     coll = get_image_search_collection()
     if coll is None:
         return []
 
-    filter_query = {}
+    filter_query = {"product_name": {"$exists": True}}
+    if tenant_id:
+        filter_query["tenant_id"] = tenant_id
     if category and category.lower() != "all":
         filter_query["category"] = category
 
@@ -308,22 +433,201 @@ def get_saved_products_from_mongo(
     return out
 
 
-def get_product_by_id_from_mongo(product_id: str) -> Optional[dict]:
+def get_product_by_id_from_mongo(product_id: str, tenant_id: str = None) -> Optional[dict]:
     """Retrieve by MongoDB ObjectId string."""
     coll = get_image_search_collection()
     if coll is None:
         return None
 
     try:
-        obj_id = ObjectId(product_id)
-        doc = coll.find_one({"_id": obj_id})
+        filt = {"_id": ObjectId(product_id)}
+        if tenant_id:
+            filt["tenant_id"] = tenant_id
+        doc = coll.find_one(filt)
+        if not doc and not tenant_id:
+            # fallback for legacy unscoped lookup only if no tenant specified
+            pass
         return serialize_mongo_doc(doc) if doc else None
     except Exception:
-        doc = coll.find_one({"id": product_id})
+        filt = {"id": product_id}
+        if tenant_id:
+            filt["tenant_id"] = tenant_id
+        doc = coll.find_one(filt)
         return serialize_mongo_doc(doc) if doc else None
 
 
-def delete_product_from_mongo(product_id: str) -> bool:
+def get_tenant_collection():
+    client = get_mongo_client()
+    if client is None:
+        return None
+    try:
+        db = client[MONGODB_DB_NAME]
+        return db["tenants"]
+    except Exception:
+        return None
+
+
+def get_api_key_collection():
+    client = get_mongo_client()
+    if client is None:
+        return None
+    try:
+        db = client[MONGODB_DB_NAME]
+        return db["api_keys"]
+    except Exception:
+        return None
+
+
+def get_tenant_by_id_mongo(tenant_id: str) -> Optional[dict]:
+    coll = get_tenant_collection()
+    if coll is None:
+        return None
+    try:
+        from bson import ObjectId
+        try:
+            doc = coll.find_one({"_id": ObjectId(tenant_id)})
+        except Exception:
+            doc = coll.find_one({"id": tenant_id}) or coll.find_one({"tenant_id": tenant_id})
+        return serialize_mongo_doc(doc) if doc else None
+    except Exception:
+        return None
+
+
+def get_api_key_by_hash_mongo(key_hash: str) -> Optional[dict]:
+    coll = get_api_key_collection()
+    if coll is None:
+        return None
+    try:
+        doc = coll.find_one({"key_hash": key_hash})
+        return serialize_mongo_doc(doc) if doc else None
+    except Exception:
+        return None
+
+
+def create_tenant_mongo(name: str) -> dict:
+    coll = get_tenant_collection()
+    if coll is None:
+        return {}
+    import uuid
+    from datetime import datetime, timezone
+    tid = str(uuid.uuid4())
+    doc = {"_id": None}
+    # store id as string field for cross-db consistency
+    raw = {
+        "id": tid,
+        "name": name,
+        "status": "active",
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+    }
+    try:
+        res = coll.insert_one(raw)
+        raw["_id"] = res.inserted_id
+        return serialize_mongo_doc(raw)
+    except Exception:
+        return {}
+
+
+def create_api_key_mongo(tenant_id: str, key_hash: str, key_prefix: str, name: str = None, permissions: list = None, expires_at=None, key_hash_version: int = 1) -> dict:
+    coll = get_api_key_collection()
+    if coll is None:
+        return {}
+    import uuid, json
+    from datetime import datetime, timezone
+    kid = str(uuid.uuid4())
+    raw = {
+        "id": kid,
+        "tenant_id": tenant_id,
+        "key_hash": key_hash,
+        "key_hash_version": key_hash_version,
+        "key_prefix": key_prefix,
+        "name": name,
+        "permissions": json.dumps(permissions or []),
+        "status": "active",
+        "created_at": datetime.now(timezone.utc),
+        "expires_at": expires_at,
+        "revoked_at": None,
+        "last_used_at": None,
+        "is_active": True,
+    }
+    try:
+        res = coll.insert_one(raw)
+        raw["_id"] = res.inserted_id
+        return serialize_mongo_doc(raw)
+    except Exception:
+        return {}
+
+
+def revoke_api_key_mongo(key_id: str, tenant_id: str) -> bool:
+    coll = get_api_key_collection()
+    if coll is None:
+        return False
+    from datetime import datetime, timezone
+    try:
+        res = coll.update_one(
+            {"id": key_id, "tenant_id": tenant_id},
+            {"$set": {"status": "revoked", "is_active": False, "revoked_at": datetime.now(timezone.utc)}},
+        )
+        return res.modified_count > 0
+    except Exception:
+        return False
+
+
+def update_api_key_hash_mongo(key_id: str, new_hash: str, new_version: int, old_hash: str = None, old_version=None):
+    coll = get_api_key_collection()
+    if coll is None:
+        return
+    try:
+        filt = {"id": key_id}
+        if old_hash is not None:
+            filt["key_hash"] = old_hash
+        if old_version is None:
+            filt["key_hash_version"] = None
+        else:
+            filt["key_hash_version"] = old_version
+        coll.update_one(filt, {"$set": {"key_hash": new_hash, "key_hash_version": new_version}})
+    except Exception:
+        pass
+
+
+def update_api_key_last_used_mongo(key_id: str):
+    coll = get_api_key_collection()
+    if coll is None:
+        return
+    from datetime import datetime, timezone
+    try:
+        coll.update_one({"id": key_id}, {"$set": {"last_used_at": datetime.now(timezone.utc)}})
+    except Exception:
+        pass
+
+
+def migrate_saved_products_to_legacy_mongo(legacy_tenant_id: str) -> int:
+    """Assign tenant_id to saved-product docs lacking it. Skip cache docs (those with 'images')."""
+    coll = get_image_search_collection()
+    if coll is None:
+        return 0
+    count = 0
+    try:
+        cursor = coll.find({"product_name": {"$exists": True}, "$or": [{"tenant_id": {"$exists": False}}, {"tenant_id": None}]})
+        for doc in cursor:
+            # skip cache docs just in case
+            if "images" in doc and isinstance(doc.get("images"), list):
+                continue
+            try:
+                res = coll.update_one(
+                    {"_id": doc["_id"], "$or": [{"tenant_id": {"$exists": False}}, {"tenant_id": None}]},
+                    {"$set": {"tenant_id": legacy_tenant_id}},
+                )
+                if res.modified_count > 0:
+                    count += 1
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return count
+
+
+def delete_product_from_mongo(product_id: str, tenant_id: str = None) -> bool:
     """Delete by MongoDB ObjectId string."""
     coll = get_image_search_collection()
     if coll is None:
@@ -331,8 +635,14 @@ def delete_product_from_mongo(product_id: str) -> bool:
 
     try:
         obj_id = ObjectId(product_id)
-        res = coll.delete_one({"_id": obj_id})
+        filt = {"_id": obj_id}
+        if tenant_id:
+            filt["tenant_id"] = tenant_id
+        res = coll.delete_one(filt)
         return res.deleted_count > 0
     except Exception:
-        res = coll.delete_one({"id": product_id})
+        filt = {"id": product_id}
+        if tenant_id:
+            filt["tenant_id"] = tenant_id
+        res = coll.delete_one(filt)
         return res.deleted_count > 0

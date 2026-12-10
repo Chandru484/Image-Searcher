@@ -3,7 +3,13 @@ import axios from "axios";
 // Connect directly to StoreImage Finder FastAPI backend on port 8001
 const API_BASE = "http://127.0.0.1:8001";
 
-export const searchImages = async (query, category = "all", limit = 5, unbranded = false) => {
+// Route remote images through the backend so sites that block hotlinking still show.
+export const proxiedImageUrl = (url) => {
+  if (!url) return "";
+  return `${API_BASE}/api/images/proxy?url=${encodeURIComponent(url)}`;
+};
+
+export const searchImages = async (query, category = "all", limit = 5, unbranded = false, source = "all") => {
   const params = {
     q: query.trim(),
     limit: limit,
@@ -13,6 +19,9 @@ export const searchImages = async (query, category = "all", limit = 5, unbranded
   }
   if (unbranded) {
     params.unbranded = true;
+  }
+  if (source && source !== "all") {
+    params.source = source;
   }
   const response = await axios.get(`${API_BASE}/api/search`, { params });
   return response.data;

@@ -17,6 +17,14 @@ class ImageResult(BaseModel):
     relevance: float = Field(..., ge=0.0, le=1.0, description="Calculated relevance score between 0.0 and 1.0")
     is_unbranded: bool = Field(False, description="True if the image represents an unbranded photograph or commodity without brand packaging")
 
+    # AI Verification fields (optional)
+    ai_verified: Optional[bool] = Field(None, description="AI verification result: True=relevant, False=not relevant, None=not verified")
+    ai_confidence: Optional[float] = Field(None, ge=0.0, le=1.0, description="AI confidence score for verification")
+    ai_product_match: Optional[str] = Field(None, description="Product name identified by AI")
+    ai_brand_match: Optional[str] = Field(None, description="Brand identified by AI")
+    ai_category_match: Optional[str] = Field(None, description="Category identified by AI")
+    ai_reasoning: Optional[str] = Field(None, description="AI reasoning for verification result")
+
 
 class SearchResponse(BaseModel):
     query: str

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { proxiedImageUrl } from "../services/api";
 import {
   ExternalLink,
   Bookmark,
@@ -16,7 +17,25 @@ export default function ImageCard({
   onViewDetails,
 }) {
   const [imgError, setImgError] = useState(false);
+  const [srcIndex, setSrcIndex] = useState(0);
   const [saving, setSaving] = useState(false);
+
+  // Try the backend proxy first, then the original URL, then show the fallback.
+  const rawSrc = item.thumbnail_url || item.image_url;
+  const imageSources = [];
+  if (rawSrc && !rawSrc.startsWith("data:")) {
+    imageSources.push(proxiedImageUrl(rawSrc));
+    imageSources.push(rawSrc);
+  }
+  const currentSrc = imageSources[srcIndex] || "";
+
+  const handleImageError = () => {
+    if (srcIndex + 1 < imageSources.length) {
+      setSrcIndex(srcIndex + 1);
+    } else {
+      setImgError(true);
+    }
+  };
 
   const getMatchBadgeClass = (matchType) => {
     switch (matchType) {
@@ -59,13 +78,13 @@ export default function ImageCard({
   return (
     <div className="product-card">
       <div className="card-image-wrap">
-        {!imgError ? (
+        {!imgError && currentSrc ? (
           <img
-            src={item.thumbnail_url || item.image_url}
+            src={currentSrc}
             alt={item.product_name}
             className="product-img"
             loading="lazy"
-            onError={() => setImgError(true)}
+            onError={handleImageError}
             onClick={() => onViewDetails(item)}
             style={{ cursor: "pointer" }}
             title="Click to view full image and attribution"

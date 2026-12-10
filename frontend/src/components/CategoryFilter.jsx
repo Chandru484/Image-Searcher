@@ -6,6 +6,8 @@ import {
   Sparkles,
   Home,
   Coffee,
+  Baby,
+  Snowflake,
   MoreHorizontal,
 } from "lucide-react";
 
@@ -14,8 +16,10 @@ const CATEGORY_ITEMS = [
   { id: "packaged_groceries", label: "Packaged Groceries", icon: ShoppingBag },
   { id: "fruits_and_vegetables", label: "Fruits & Vegetables", icon: Apple },
   { id: "personal_care", label: "Personal Care", icon: Sparkles },
+  { id: "baby_care", label: "Baby Care", icon: Baby },
   { id: "household_products", label: "Household Products", icon: Home },
   { id: "beverages_and_snacks", label: "Beverages & Snacks", icon: Coffee },
+  { id: "frozen_and_ready_to_eat", label: "Frozen & RTE", icon: Snowflake },
   { id: "other", label: "Other", icon: MoreHorizontal },
 ];
 

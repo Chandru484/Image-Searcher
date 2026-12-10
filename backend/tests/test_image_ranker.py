@@ -30,6 +30,7 @@ def test_exact_single_item_match():
 
 
 def test_same_brand_different_product():
+    # Stage 3.2.1: brand match alone is not product identity.
     query_info = process_query("Tata Salt")
     item = {
         "product_name": "Tata Sampann Chana Dal",
@@ -38,8 +39,8 @@ def test_same_brand_different_product():
         "image_url": "https://example.com/tatadal.jpg",
     }
     score, match_type = calculate_relevance(item, query_info)
-    assert match_type == "same_brand"
-    assert 0.80 <= score < 0.95
+    assert match_type != "exact_product"
+    assert score < 0.70
 
 
 def test_category_match():
