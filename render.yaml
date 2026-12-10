@@ -1,0 +1,57 @@
+# Render Blueprint - StoreImage Finder (temporary benchmark deployment)
+# Review before applying: Render dashboard -> New -> Blueprint -> this repo.
+# Secrets are marked sync:false and must be set in the Render dashboard.
+
+services:
+  - type: web
+    name: storeimage-finder-api
+    runtime: python
+    plan: free
+    rootDir: .
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      # --- Required secrets (set in dashboard, never commit values) ---
+      - key: APP_ENV
+        value: production
+      - key: API_KEYS_ENABLED
+        value: "true"
+      - key: API_KEY_HASH_SECRET
+        sync: false
+      - key: API_KEY_SECRETS
+        sync: false
+      - key: API_KEY_CURRENT_GENERATION
+        value: "1"
+      - key: TELEMETRY_HASH_SECRET
+        sync: false
+      # --- Providers ---
+      - key: TAVILY_ENABLED
+        value: "false"
+      - key: AI_VERIFICATION_ENABLED
+        value: "false"
+      - key: CLIP_ENABLED
+        value: "false"
+      - key: DEBUG_ENDPOINTS_ENABLED
+        value: "false"
+      - key: OPENVERSE_ENABLED
+        value: "true"
+      # Optional: set OPENVERSE_CLIENT_ID/SECRET (sync:false) for authenticated Openverse
+      - key: OPENVERSE_AUTH_ENABLED
+        value: "true"
+      - key: OPENVERSE_CLIENT_ID
+        sync: false
+      - key: OPENVERSE_CLIENT_SECRET
+        sync: false
+      # --- Database: SQLite fallback for the benchmark (ephemeral disk!) ---
+      # Render free tier has an ephemeral filesystem: SQLite data is lost on
+      # every redeploy/restart. Fine for benchmarking; NOT for production data.
+      - key: DATABASE_URL
+        value: sqlite:///./store_image_finder.db
+      # MongoDB is OPTIONAL - leave MONGODB_URI unset to use SQLite.
+      - key: MONGODB_URI
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: ""
+      - key: FORWARD_ALLOWED_HOSTS
+        value: ""
