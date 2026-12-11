@@ -28,6 +28,7 @@ class AIProviderManager(BaseAIProviderManager):
         """Initialize all available providers in priority order."""
         
         # 1. Groq - Free tier, fast, good vision model
+        # Verified working on this account's free tier (qwen vision model).
         groq_provider = GroqVisionProvider(
             api_key=os.getenv("GROQ_API_KEY", "").strip() or None,
             model=os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b"),
@@ -38,7 +39,8 @@ class AIProviderManager(BaseAIProviderManager):
         # 2. Google Gemini - Free tier, generous limits
         gemini_provider = GeminiVisionProvider(
             api_key=os.getenv("GEMINI_API_KEY", "").strip() or None,
-            model=os.getenv("GEMINI_VISION_MODEL", "gemini-1.5-flash"),
+            # gemini-2.5-flash is retired for new users; 3.5-flash-lite verified.
+            model=os.getenv("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite"),
             timeout=float(os.getenv("AI_PROVIDER_TIMEOUT", "30")),
         )
         self.add_provider(gemini_provider)

@@ -1,5 +1,6 @@
 import os
 import json
+import base64
 import logging
 from typing import Optional, Dict, Any
 import httpx
@@ -47,15 +48,40 @@ class GeminiVisionProvider(BaseAIVisionProvider):
 
         prompt = self._build_verification_prompt(query, category, brand)
 
+        # Gemini's file_data.file_uri only accepts Files-API uploads, not
+        # arbitrary image URLs. Download the image (bounded) and send it as
+        # inline base64 data instead.
+        try:
+            async with httpx.AsyncClient(timeout=min(self.timeout, 15.0)) as dl:
+                img_resp = await dl.get(image_url)
+                img_resp.raise_for_status()
+            image_bytes = img_resp.content
+            if len(image_bytes) > 6 * 1024 * 1024:
+                return AIVerificationResult(
+                    is_relevant=False,
+                    confidence=0.0,
+                    reasoning="Image too large for inline verification",
+                )
+            mime = img_resp.headers.get("content-type", "image/jpeg").split(";")[0]
+            if not mime.startswith("image/"):
+                mime = "image/jpeg"
+        except Exception as e:
+            logger.warning(f"Gemini image fetch failed for {image_url}: {e}")
+            return AIVerificationResult(
+                is_relevant=False,
+                confidence=0.0,
+                reasoning=f"Image fetch failed: {str(e)[:80]}",
+            )
+
         payload = {
             "contents": [
                 {
                     "parts": [
                         {"text": prompt},
                         {
-                            "file_data": {
-                                "file_uri": image_url,
-                                "mime_type": "image/jpeg",
+                            "inline_data": {
+                                "mime_type": mime,
+                                "data": base64.b64encode(image_bytes).decode("ascii"),
                             }
                         },
                     ]

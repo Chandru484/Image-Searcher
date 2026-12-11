@@ -214,6 +214,70 @@ def _known_brands_in_text(text: str) -> Set[str]:
     return found
 
 
+# Brands that are also ordinary English words. For these, a bare title
+# token is ambiguous evidence ("closeup" describes photography, not the
+# Closeup brand), so brand matching additionally requires provider brand
+# metadata or proximity to a product word.
+AMBIGUOUS_BRAND_TERMS = {"close up", "closeup", "close-up"}
+# Maximum token distance between an ambiguous brand phrase and a product
+# word for the brand evidence to count ("Closeup Red Hot Toothpaste" = 3).
+AMBIGUOUS_BRAND_MAX_GAP = 3
+
+
+def _is_ambiguous_brand(q_brand: str) -> bool:
+    squashed = q_brand.replace(" ", "").replace("-", "")
+    return squashed in {t.replace(" ", "").replace("-", "") for t in AMBIGUOUS_BRAND_TERMS}
+
+
+def _brand_spans(q_brand: str, prod_tokens: List[str]) -> List[Tuple[int, int]]:
+    """Token-index spans where the brand phrase occurs in the title,
+    covering spaced, hyphenated and squashed variants ("close up" /
+    "close-up" / "closeup")."""
+    squashed = q_brand.replace(" ", "").replace("-", "")
+    variants = {tuple(tokenize(q_brand)), (squashed,)} if squashed else set()
+    spans = []
+    for i in range(len(prod_tokens)):
+        for variant in variants:
+            n = len(variant)
+            if n and tuple(prod_tokens[i:i + n]) == variant:
+                spans.append((i, i + n - 1))
+    return spans
+
+
+def _ambiguous_brand_confirmed(
+    q_brand: str,
+    prod_name: str,
+    provider_brand: str,
+    product_words: Set[str],
+) -> bool:
+    """Second-chance check for ambiguous common-word brands: provider brand
+    metadata, or the brand phrase within AMBIGUOUS_BRAND_MAX_GAP tokens of a
+    query product word in either direction."""
+    provider_norm = normalize_text(provider_brand or "")
+    squash = lambda s: s.replace(" ", "").replace("-", "")
+    if provider_norm and (
+        q_brand in provider_norm
+        or provider_norm in q_brand
+        or squash(q_brand) == squash(provider_norm)
+        or squash(q_brand) in squash(provider_norm)
+    ):
+        return True
+    if not product_words:
+        return False
+    prod_tokens = tokenize(prod_name)
+    product_positions = [
+        i for i, t in enumerate(prod_tokens) if t in product_words
+    ]
+    if not product_positions:
+        return False
+    for start, end in _brand_spans(q_brand, prod_tokens):
+        for p in product_positions:
+            gap = max(start - p, p - end, 0)
+            if gap <= AMBIGUOUS_BRAND_MAX_GAP:
+                return True
+    return False
+
+
 def _brand_tokens(*texts: str) -> Set[str]:
     """All tokens that identify a brand, so they do not count as product words."""
     tokens: Set[str] = set()
@@ -412,27 +476,9 @@ def calculate_relevance(
     detected_brands = _known_brands_in_text(prod_name) | _known_brands_in_text(raw_brand or "")
 
     q_brand = normalize_text(query_info.brand or "")
-    brand_matched = False
-    if q_brand:
-        brand_matched = (
-            q_brand in brand
-            or q_brand in prod_name
-            or (brand and brand in q_brand)
-            or q_brand in detected_brands
-        )
 
-    # A different explicit brand, from provider metadata or from a known brand
-    # name in the title, must not pass a branded search.
-    competing_brand = False
-    if q_brand and not brand_matched:
-        other_brands = detected_brands - {q_brand}
-        if brand:
-            competing_brand = True
-        elif other_brands:
-            competing_brand = True
-
-    # Product identity: compare the product words of the query with the product
-    # words of the title. Sizes and packaging words are ignored.
+    # Product identity words, computed before brand matching so ambiguous
+    # common-word brands can require brand/product proximity.
     query_brand_tokens = _brand_tokens(q_brand)
     query_product_terms = getattr(query_info, "product_terms", None)
     if not query_product_terms:
@@ -446,6 +492,35 @@ def calculate_relevance(
         and (len(t) > 1 or t.isdigit())
         and not SIZE_TOKEN_RE.match(t)
     }
+
+    brand_matched = False
+    if q_brand:
+        brand_matched = (
+            q_brand in brand
+            or q_brand in prod_name
+            or (brand and brand in q_brand)
+            or q_brand in detected_brands
+        )
+        # Ambiguous common-word brands ("Closeup" is also a photography
+        # term): a bare title token is not affirmative brand evidence.
+        # Require provider brand metadata or brand/product proximity.
+        if brand_matched and _is_ambiguous_brand(q_brand):
+            brand_matched = _ambiguous_brand_confirmed(
+                q_brand, prod_name, brand, product_words
+            )
+
+    # A different explicit brand, from provider metadata or from a known brand
+    # name in the title, must not pass a branded search.
+    competing_brand = False
+    if q_brand and not brand_matched:
+        other_brands = detected_brands - {q_brand}
+        if brand:
+            competing_brand = True
+        elif other_brands:
+            competing_brand = True
+
+    # Product identity: compare the product words of the query with the product
+    # words of the title. Sizes and packaging words are ignored.
     title_product_words = _title_product_words(prod_name, query_brand_tokens)
     product_overlap = {w for w in product_words if _has_title_match(w, title_product_words)}
     product_covered = bool(product_words) and all(
@@ -622,6 +697,17 @@ def brand_evidence_brand(result: dict, query_info) -> Optional[str]:
         or (brand and brand in q_brand)
         or q_brand in detected
     )
+    if matched and _is_ambiguous_brand(q_brand):
+        terms = getattr(query_info, "product_terms", None) or []
+        product_words = {
+            t for t in terms
+            if t not in GENERIC_TITLE_TOKENS
+            and (len(t) > 1 or t.isdigit())
+            and not SIZE_TOKEN_RE.match(t)
+        }
+        matched = _ambiguous_brand_confirmed(
+            q_brand, prod_name, brand, product_words
+        )
     return query_info.brand if matched else None
 
 
@@ -765,7 +851,7 @@ def diagnose_candidates(
             reasons = ["below_threshold"]
             prod_name = normalize_text(item.get("product_name") or "")
             prod_evidence = set(tokenize(prod_name))
-            for token in prod_evidence:
+            for token in list(prod_evidence):
                 prod_evidence |= COMPOUND_WORD_PARTS.get(token, set())
             prod_evidence = _without_sizes(prod_evidence)
             detected = _known_brands_in_text(prod_name) | _known_brands_in_text(

@@ -38,6 +38,48 @@ class ImageSearchService:
         configs = self.manager.get_providers_for_category(query_info, unbranded_only)
         return [c.provider for c in configs]
 
+    async def _apply_optional_ai_verification(self, results, query_info) -> None:
+        """Populate ai_* fields on the top-N results when explicitly enabled.
+
+        Guards: AI_VERIFY_ON_SEARCH=true, AI manager configured, bounded
+        image count (AI_VERIFY_MAX_IMAGES, default 3) and a hard overall
+        timeout (AI_VERIFY_TIMEOUT, default 25s). Any failure leaves all
+        ai_* fields None - deterministic identity checks remain authoritative.
+        """
+        if os.getenv("AI_VERIFY_ON_SEARCH", "false").lower() != "true":
+            return
+        mgr = getattr(self.manager, "ai_manager", None)
+        if not mgr or not mgr.is_enabled or not results:
+            return
+        try:
+            max_n = max(1, int(os.getenv("AI_VERIFY_MAX_IMAGES", "3")))
+            timeout = max(5.0, float(os.getenv("AI_VERIFY_TIMEOUT", "25")))
+        except ValueError:
+            return
+        targets = results[:max_n]
+        try:
+            ai_results = await asyncio.wait_for(
+                mgr.verify_batch(
+                    images=[{"image_url": r.image_url} for r in targets],
+                    query=query_info.raw_query,
+                    category=query_info.category or "",
+                    brand=query_info.brand,
+                ),
+                timeout=timeout,
+            )
+        except Exception as e:
+            logger.warning("Optional AI verification skipped: %s", e)
+            return
+        for r, res in zip(targets, ai_results or []):
+            if res is None:
+                continue
+            r.ai_verified = res.is_relevant
+            r.ai_confidence = res.confidence
+            r.ai_product_match = res.product_match
+            r.ai_brand_match = res.brand_match
+            r.ai_category_match = res.category_match
+            r.ai_reasoning = res.reasoning
+
     async def search(
         self,
         query: str,
@@ -240,6 +282,11 @@ class ImageSearchService:
         # Skip the sequential manager AI verification: it is slow (one call per
         # image) and non-filtering, and the parallel GroqImageValidator above
         # already handles per-image validation. Removing it keeps searches fast.
+
+        # Optional AI vision verification (Stage 3.65): strictly opt-in via
+        # AI_VERIFY_ON_SEARCH=true. Metadata only - it never filters, never
+        # affects ranking, and provider/cache fetching never depends on it.
+        await self._apply_optional_ai_verification(ranked_results, query_info)
 
         # Detailed terminal log: which provider each returned image came from.
         source_counts: dict = {}

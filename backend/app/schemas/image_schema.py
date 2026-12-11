@@ -32,6 +32,8 @@ class ImageResult(BaseModel):
     presentation_score: Optional[float] = Field(None, ge=0.0, le=1.0, description="Heuristic catalogue-presentation score")
     presentation_flags: Optional[list] = Field(None, description="Presentation evidence flags")
     white_background: Optional[str] = Field(None, description="likely / unknown / unlikely - never fabricated")
+    page_type: Optional[str] = Field(None, description="Source page type: product_listing / editorial / design_portfolio / unknown")
+    page_type_evidence: Optional[str] = Field(None, description="Basis for the page-type classification")
     usage_rights: Optional[str] = Field(None, description="commercial_use_verified / conditional / noncommercial_only / rights_unknown / prohibited")
     usage_rights_evidence: Optional[str] = Field(None, description="Basis for the usage-rights classification")
     attribution_required: Optional[bool] = Field(None, description="Whether reuse requires attribution")
