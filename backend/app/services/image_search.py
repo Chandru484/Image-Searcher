@@ -169,10 +169,15 @@ class ImageSearchService:
                 len(weak),
                 query_label(query),
             )
-            if len(clean) >= limit:
-                ranked_results = clean[:limit]
-            else:
-                ranked_results = (clean + [item for _, item in weak if _ > 0])[:limit]
+            # DDGS-first display order: accepted DDGS images lead the final
+            # list and other providers fill the remaining slots. The sort is
+            # stable, so quality order inside each group is preserved. Dead
+            # links (score <= 0) stay excluded.
+            alive = clean + [item for _, item in weak if _ > 0]
+            ranked_results = sorted(
+                alive,
+                key=lambda r: 0 if (getattr(r, "source", "") or "") == "DDGS Images" else 1,
+            )[:limit]
 
         # Groq per-image validation removed: it is rate-limited in practice and
         # never filters (it keeps images on any error), while adding several

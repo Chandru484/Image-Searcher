@@ -424,9 +424,11 @@ def rank_and_filter_results(
         )
         scored_items.append(scored_item)
 
-    # Sort by relevance first; provider identity must not override product relevance.
+    # Accepted DDGS images lead the final list; other providers fill the
+    # remaining slots. Within each group, relevance still decides the order.
     scored_items.sort(
         key=lambda x: (
+            1 if (x.source or "") == "DDGS Images" else 0,
             x.relevance,
             1 if x.match_type == "exact_product" else (0.8 if x.match_type == "same_brand" else 0.5),
             1 if x.is_unbranded and not query_info.brand else 0,
