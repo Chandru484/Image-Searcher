@@ -1,6 +1,7 @@
 import re
 from typing import List, Set, Tuple
 from app.schemas.image_schema import ImageResult
+from app.services.image_assessment import assess_result
 from app.services.query_processor import KNOWN_BRANDS, ProcessedQuery, normalize_text
 from app.thresholds import MIN_RELEVANCE_THRESHOLD, is_relevant_score
 
@@ -31,6 +32,52 @@ NEGATIVE_MATCH_SCORE = 0.35
 COMPETING_BRAND_SCORE = 0.20
 # Score given when the brand matches but the product identity does not.
 WRONG_PRODUCT_SCORE = 0.30
+# Score given when the query and the title specify different package sizes.
+# A size token never establishes identity, but a conflicting size is strong
+# evidence of a different product variant.
+SIZE_MISMATCH_SCORE = 0.30
+
+# Measurement units used for package-size conflict checks. Pack counts
+# ("pack", "pk", "x2") are excluded: they describe quantity, not measure.
+SIZE_VALUE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(kg|gm?|ml|l|ltr|litres?|liters?)\b",
+    re.IGNORECASE,
+)
+_VOLUME_UNITS = {"l", "ltr", "litre", "litres", "liter", "liters"}
+
+
+def _canonical_size(value: str, unit: str) -> str:
+    """Normalize a size to '<number><base-unit>' so '1l' equals '1000ml'."""
+    num = float(value)
+    u = unit.lower()
+    if u in _VOLUME_UNITS:
+        return f"{num * 1000:g}ml"
+    if u in ("gm", "g"):
+        return f"{num:g}g"
+    if u == "kg":
+        return f"{num * 1000:g}g"
+    return f"{num:g}{u}"
+
+
+def _extract_sizes(text: str) -> Set[str]:
+    """All canonical package sizes mentioned in a text."""
+    return {
+        _canonical_size(v, u)
+        for v, u in SIZE_VALUE_RE.findall(normalize_text(text))
+    }
+
+
+def _size_conflict(query_norm: str, prod_name: str) -> bool:
+    """True when both sides state a size and none of them agree. A missing
+    size on either side is neutral: absence of evidence is not a conflict."""
+    q_sizes = _extract_sizes(query_norm)
+    t_sizes = _extract_sizes(prod_name)
+    return bool(q_sizes and t_sizes and not (q_sizes & t_sizes))
+
+
+def _without_sizes(tokens) -> Set[str]:
+    """Drop package-size tokens: a size describes quantity, never identity."""
+    return {t for t in tokens if not SIZE_TOKEN_RE.match(t)}
 
 # Title evidence that marks a blank packaging mockup, design template or
 # stock asset (illustration/vector/clipart) rather than a product photo.
@@ -282,6 +329,10 @@ def calculate_relevance(
     prod_evidence_tokens = set(prod_tokens)
     for token in prod_tokens:
         prod_evidence_tokens |= COMPOUND_WORD_PARTS.get(token, set())
+    # Package sizes are quantity, not identity: they must not count as
+    # evidence on either side (a "600ml" bicycle bottle is not a "Bovonto
+    # 600ml" match).
+    prod_evidence_tokens = _without_sizes(prod_evidence_tokens)
 
     if not prod_name:
         # No title evidence: keep only a weak hint for a brandless photo.
@@ -290,13 +341,13 @@ def calculate_relevance(
     cleaned_norm = normalize_text(query_info.cleaned_terms)
     cleaned_tokens = set(tokenize(cleaned_norm))
 
-    query_evidence_tokens = _compound_expand(query_tokens)
+    query_evidence_tokens = _without_sizes(_compound_expand(query_tokens))
     evidence_overlap = (
         len(query_evidence_tokens & prod_evidence_tokens)
         / max(len(query_evidence_tokens), 1)
     )
     if cleaned_tokens:
-        cleaned_evidence_tokens = _compound_expand(cleaned_tokens)
+        cleaned_evidence_tokens = _without_sizes(_compound_expand(cleaned_tokens))
         evidence_overlap = max(
             evidence_overlap,
             len(cleaned_evidence_tokens & prod_evidence_tokens)
@@ -350,7 +401,9 @@ def calculate_relevance(
         ]
     product_words = {
         t for t in query_product_terms
-        if t not in GENERIC_TITLE_TOKENS and (len(t) > 1 or t.isdigit())
+        if t not in GENERIC_TITLE_TOKENS
+        and (len(t) > 1 or t.isdigit())
+        and not SIZE_TOKEN_RE.match(t)
     }
     title_product_words = _title_product_words(prod_name, query_brand_tokens)
     product_overlap = {w for w in product_words if _has_title_match(w, title_product_words)}
@@ -371,8 +424,6 @@ def calculate_relevance(
         fresh_identity_ok = not fresh_identity_words or all(
             _has_title_match(w, title_product_words) for w in fresh_identity_words
         )
-    has_product_evidence = (not product_words) or bool(product_overlap)
-
     # A brand key with product words, such as "parle-g", must appear in full.
     identity_phrase = getattr(query_info, "identity_phrase", None)
     identity_covered = _phrase_in(identity_phrase, prod_name) if identity_phrase else False
@@ -384,6 +435,16 @@ def calculate_relevance(
     product_identity_covered = (identity_covered or product_covered) and (
         product_covered or not has_variant_digit
     )
+
+    # A query with no identity tokens at all (only package sizes or filler)
+    # cannot identify a product; never let a size phrase produce a match.
+    if (
+        not query_evidence_tokens
+        and not product_words
+        and not identity_phrase
+        and not brand_only_query
+    ):
+        return 0.10, "generic_keyword"
 
     # Negative product-form and fresh/processed form checks. These apply to all
     # queries, but a form word the user asked for is never a negative.
@@ -410,6 +471,14 @@ def calculate_relevance(
         elif brand_matched and product_identity_covered:
             score = 0.95 + min(0.05, 0.05 * evidence_overlap)
             match_type = "exact_product"
+        elif brand_matched and not product_words and not identity_phrase:
+            # The query carried only a brand plus a package size (or other
+            # non-identity terms): brand evidence IS the strongest identity
+            # available, so this is an honest brand-level match, never an
+            # exact-product claim. A registered identity phrase ("parle-g")
+            # still demands its own product evidence.
+            score = BRAND_ONLY_BASE_SCORE + (BRAND_ONLY_BONUS * evidence_overlap)
+            match_type = "same_brand"
         elif brand_matched:
             # The user named a product, and this item is another product of the
             # same brand. It is not the requested product.
@@ -418,11 +487,10 @@ def calculate_relevance(
         elif competing_brand:
             score = COMPETING_BRAND_SCORE
             match_type = "generic_keyword"
-        elif (is_exact_phrase or evidence_overlap >= 0.5) and has_product_evidence:
-            # Unknown brand (provider has no brand data) but good evidence.
-            score = 0.78
-            match_type = "generic_keyword"
         else:
+            # A branded query requires affirmative brand evidence. A title
+            # that merely shares product words (or used to share only a size
+            # token) is a substitution risk, not a match.
             score = 0.45 + (0.15 * evidence_overlap)
             match_type = "generic_keyword"
     elif provider_says_unbranded:
@@ -463,6 +531,12 @@ def calculate_relevance(
         score = min(score, NEGATIVE_MATCH_SCORE)
         match_type = "generic_keyword"
 
+    # Conflicting package sizes mark a different variant ("Bovonto 600ml"
+    # must not accept a "Bovonto 750ml" pack). Applies to every scenario.
+    if _size_conflict(query_norm, prod_name):
+        score = min(score, SIZE_MISMATCH_SCORE)
+        match_type = "generic_keyword"
+
     # Blank packaging mockups, design templates and stock illustrations
     # carry product words but are not photographs of the product: they
     # never claim exact identity.
@@ -500,6 +574,11 @@ def rank_and_filter_results(
         if not is_relevant_score(relevance):
             continue
 
+        # Independent quality-contract dimensions (Stage 3.62B): provenance,
+        # presentation and usage rights are metadata, never substitutes for
+        # the identity score above.
+        assessment = assess_result(item)
+
         scored_item = ImageResult(
             product_name=item.get("product_name") or query_info.raw_query,
             brand=None if is_unbranded else (item.get("brand") or query_info.brand),
@@ -513,6 +592,7 @@ def rank_and_filter_results(
             match_type=match_type,
             relevance=relevance,
             is_unbranded=is_unbranded,
+            **assessment,
         )
         scored_items.append(scored_item)
 

@@ -98,13 +98,15 @@ def test_branded_query_rejects_competing_brand_in_title_without_metadata():
     assert not is_relevant_score(rel)
 
 
-def test_branded_query_accepts_unknown_brand_with_product_evidence():
+def test_branded_query_rejects_unknown_brand_without_brand_evidence():
+    # Stage 3.62B: product-word overlap alone is not brand evidence; a
+    # brandless title must not substitute for the requested brand.
     q = process_query("Aavin Milk")
     rel, _ = calculate_relevance(
         _item("Milk 500ml", brand=None, source="Open Food Facts", is_unbranded=False, category="Packaged Groceries"),
         q,
     )
-    assert is_relevant_score(rel)
+    assert not is_relevant_score(rel)
 
 
 # ---------------------------------------------------- D3 negative keywords

@@ -49,8 +49,9 @@ def test_accepted_ddgs_images_come_before_other_providers():
             "Aavin Milk", "https://example.com/off.jpg",
             brand="Aavin", category="Packaged Groceries", unbranded=False,
         ),
-        # relevance 0.78 accepted DDGS image
-        _ddgs("Milk", "https://example.com/ddgs.jpg"),
+        # accepted DDGS image (branded query requires brand evidence, so a
+        # bare "Milk" title no longer qualifies - Stage 3.62B contract)
+        _ddgs("Aavin Milk 500ml", "https://example.com/ddgs.jpg"),
     ]
     ranked = rank_and_filter_results(items, q, limit=5)
     assert [r.source for r in ranked] == ["DDGS Images", "Open Food Facts"]
@@ -58,10 +59,12 @@ def test_accepted_ddgs_images_come_before_other_providers():
 
 
 def test_ddgs_group_keeps_relevance_order_within_itself():
-    q = process_query("Aavin Milk")
+    # Branded queries no longer accept brandless titles (Stage 3.62B), so a
+    # generic two-token query exercises the same intra-DDGS ordering.
+    q = process_query("Cow Milk")
     items = [
-        _ddgs("Milk", "https://example.com/ddgs_low.jpg"),
-        _ddgs("Aavin Milk", "https://example.com/ddgs_high.jpg"),
+        _ddgs("Dairy Milk", "https://example.com/ddgs_low.jpg", category=q.category),
+        _ddgs("Cow Milk", "https://example.com/ddgs_high.jpg", category=q.category),
     ]
     ranked = rank_and_filter_results(items, q, limit=5)
     assert [r.image_url for r in ranked] == [

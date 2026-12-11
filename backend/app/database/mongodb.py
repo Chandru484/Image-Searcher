@@ -282,6 +282,16 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
             "match_type": img_dict.get("match_type"),
             "relevance": img_dict.get("relevance"),
             "is_unbranded": bool(img_dict.get("is_unbranded", False)),
+            # Stage 3.62B quality-contract dimensions (optional, backward compatible)
+            "provenance": img_dict.get("provenance"),
+            "provenance_domain": img_dict.get("provenance_domain"),
+            "provenance_evidence": img_dict.get("provenance_evidence"),
+            "presentation_score": img_dict.get("presentation_score"),
+            "presentation_flags": img_dict.get("presentation_flags"),
+            "white_background": img_dict.get("white_background"),
+            "usage_rights": img_dict.get("usage_rights"),
+            "usage_rights_evidence": img_dict.get("usage_rights_evidence"),
+            "attribution_required": img_dict.get("attribution_required"),
         }
         clean_img = clean_mongo_doc(raw_img_doc)
         if not clean_img.get("image_url"):

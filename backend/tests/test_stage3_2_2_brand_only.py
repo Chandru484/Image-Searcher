@@ -89,9 +89,9 @@ def test_parle_g_is_a_product_specific_query():
 
 # ------------------------------------- unknown brand not falsely rejected
 
-def test_unknown_brand_is_not_rejected_when_product_matches():
-    # Provider has no brand data for the result, but the product evidence is
-    # correct. The result must not be rejected only because the brand is unknown.
+def test_unknown_brand_is_rejected_without_brand_evidence():
+    # Stage 3.62B: branded queries require affirmative brand evidence. A
+    # brandless "Milk 500ml" cannot be verified as the requested brand.
     query_info = process_query("Aavin Milk")
     result = {
         "product_name": "Milk 500ml",
@@ -102,7 +102,7 @@ def test_unknown_brand_is_not_rejected_when_product_matches():
         "is_unbranded": False,
     }
     relevance, match_type = calculate_relevance(result, query_info)
-    assert is_relevant_score(relevance), (relevance, match_type)
+    assert not is_relevant_score(relevance), (relevance, match_type)
     assert match_type != "exact_product"
 
 

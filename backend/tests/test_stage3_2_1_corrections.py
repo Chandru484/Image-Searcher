@@ -62,7 +62,9 @@ def test_branded_product_identity(query, title, brand, category, accepted):
     assert is_relevant_score(relevance) is accepted, (query, title, relevance, match_type)
 
 
-def test_unknown_brand_milk_is_evaluated_on_product_evidence():
+def test_unknown_brand_milk_is_rejected_without_brand_evidence():
+    # Stage 3.62B: a branded query requires affirmative brand evidence; a
+    # brandless "Milk 500ml" cannot be verified as Aavin and is rejected.
     q = process_query("Aavin Milk")
     relevance, _ = calculate_relevance(
         {
@@ -75,7 +77,7 @@ def test_unknown_brand_milk_is_evaluated_on_product_evidence():
         },
         q,
     )
-    assert is_relevant_score(relevance)
+    assert not is_relevant_score(relevance)
 
 
 def test_unknown_brand_wrong_product_is_rejected():

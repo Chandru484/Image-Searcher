@@ -25,6 +25,17 @@ class ImageResult(BaseModel):
     ai_category_match: Optional[str] = Field(None, description="Category identified by AI")
     ai_reasoning: Optional[str] = Field(None, description="AI reasoning for verification result")
 
+    # Stage 3.62B quality-contract dimensions (all optional, backward compatible)
+    provenance: Optional[str] = Field(None, description="Image origin: manufacturer_official, authorized_retailer, established_retailer, other_web_source, unknown")
+    provenance_domain: Optional[str] = Field(None, description="Domain the image was hosted on")
+    provenance_evidence: Optional[str] = Field(None, description="Why this provenance was assigned")
+    presentation_score: Optional[float] = Field(None, ge=0.0, le=1.0, description="Heuristic catalogue-presentation score")
+    presentation_flags: Optional[list] = Field(None, description="Presentation evidence flags")
+    white_background: Optional[str] = Field(None, description="likely / unknown / unlikely - never fabricated")
+    usage_rights: Optional[str] = Field(None, description="commercial_use_verified / conditional / noncommercial_only / rights_unknown / prohibited")
+    usage_rights_evidence: Optional[str] = Field(None, description="Basis for the usage-rights classification")
+    attribution_required: Optional[bool] = Field(None, description="Whether reuse requires attribution")
+
 
 class SearchResponse(BaseModel):
     query: str
