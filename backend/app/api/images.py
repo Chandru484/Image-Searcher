@@ -3,10 +3,13 @@ import logging
 from urllib.parse import urlparse, urljoin
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from app.services.image_validator import is_valid_url_syntax, is_allowed_domain
+from app.services.rate_limiter import ip_rate_limit
+
+_proxy_ip_rl = ip_rate_limit("proxy")
 
 logger = logging.getLogger("store_image_finder.api.images")
 router = APIRouter(prefix="/api/images", tags=["Images"])
@@ -27,6 +30,7 @@ BROWSER_HEADERS = {
 @router.get("/proxy")
 async def proxy_image(
     url: str = Query(..., min_length=1, max_length=2048, description="Image URL to fetch"),
+    _rl=Depends(_proxy_ip_rl),
 ):
     """
     Fetch an image on the server and return the bytes.

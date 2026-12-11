@@ -215,6 +215,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Rate-limit 429 handler: standardized body + Retry-After header (RFC 001)
+from fastapi.responses import JSONResponse  # noqa: E402
+from app.services.rate_limiter import RateLimitExceeded  # noqa: E402
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_exceeded_handler(request, exc: RateLimitExceeded):
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Rate limit exceeded", "retry_after": exc.retry_after},
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
 # Mount local storage for permitted cached images
 app.mount("/static/images", StaticFiles(directory=STORAGE_PATH), name="static_images")
 

@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional, List
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from app.schemas.image_schema import (
     ImageResult,
     SearchResponse,
@@ -23,6 +23,10 @@ from app.database.mongodb import (
 )
 from app.services.image_validator import score_image_quality, is_allowed_domain
 from app.services.telemetry import log_search_event
+from app.services.rate_limiter import public_search_rate_limit
+
+# Shared public-route rate-limit dependency (no-op unless RATE_LIMIT_ENABLED).
+_public_search_rl = public_search_rate_limit()
 
 logger = logging.getLogger("store_image_finder.api.search")
 router = APIRouter(prefix="/api/search", tags=["Search"])
@@ -85,6 +89,7 @@ async def search_product_images(
     category: Optional[str] = Query("all", description="Category filter (e.g. packaged_groceries, fruits_and_vegetables, all)"),
     unbranded: bool = Query(False, description="If True, returns only unbranded/generic commodity photos without commercial brand packaging"),
     source: Optional[str] = Query(None, description="Provider filter (e.g. Tavily Images, Open Food Facts, Openverse, DDGS Images)"),
+    _rl=Depends(_public_search_rl),
 ):
     """
     Search external open image providers for up to 5 real product images.
@@ -197,7 +202,7 @@ async def search_product_images(
 
 
 @router.post("/batch", response_model=BatchSearchResponse)
-async def search_batch_products(payload: BatchSearchRequest):
+async def search_batch_products(payload: BatchSearchRequest, _rl=Depends(_public_search_rl)):
     """
     Batch search endpoint: search for multiple product images.
     Leverages MongoDB cache first, and persists new results.
@@ -283,7 +288,7 @@ async def search_batch_products(payload: BatchSearchRequest):
 
 
 @router.post("/forward", response_model=ForwardSearchResponse)
-async def search_and_forward_to_external_api(payload: ForwardSearchRequest):
+async def search_and_forward_to_external_api(payload: ForwardSearchRequest, _rl=Depends(_public_search_rl)):
     """
     Search product images and automatically send/forward the data to an external API endpoint.
     - Searches MongoDB cache first (or live providers).

@@ -13,9 +13,9 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.auth.dependencies import require_permission
 from app.services.image_search import ImageSearchService
 from app.services.query_processor import process_query
+from app.services.rate_limiter import authenticated_rate_limit
 
 logger = logging.getLogger("store_image_finder.api.external")
 
@@ -75,7 +75,9 @@ _service = ImageSearchService()
 @router.post("/image-search", response_model=ExternalImageSearchResponse)
 async def external_image_search(
     payload: ExternalImageSearchRequest,
-    auth=Depends(require_permission("search:read")),
+    # authenticated_rate_limit enforces search:read FIRST, then applies
+    # api_key/tenant buckets + concurrency semaphores (no-op when disabled).
+    _rl=Depends(authenticated_rate_limit("search:read")),
 ):
     """
     Search for up to 5 genuine product images for the main backend.

@@ -58,6 +58,37 @@ def _get_or_create_dev_tenant_sqlite(db: Session) -> Tenant:
     return t
 
 
+def _record_auth_failure(request: Request) -> None:
+    """Count a failed authentication attempt against the client-IP bucket.
+
+    No-op unless RATE_LIMIT_ENABLED. Raises RateLimitExceeded (-> HTTP 429)
+    when the ip:auth_fail bucket is exhausted; otherwise returns so the
+    normal 401 path continues. Never logs key material.
+    """
+    try:
+        from app.services.rate_limiter import (
+            RateLimitExceeded,
+            WINDOW_SECONDS,
+            _limits,
+            _raise_or_shadow,
+            client_ip,
+            enabled,
+            limiter,
+        )
+        if not enabled():
+            return
+        ip = client_ip(request)
+        bucket = f"ip:{ip}:auth_fail"
+        ok, retry = limiter.check_many([(bucket, _limits()["auth_fail"], WINDOW_SECONDS)])
+        if not ok:
+            _raise_or_shadow(bucket, retry, request.url.path)
+    except RateLimitExceeded:
+        raise
+    except Exception:
+        # Rate limiting must never break authentication itself.
+        pass
+
+
 def extract_api_key(request: Request) -> Optional[str]:
     return request.headers.get("X-API-Key") or request.headers.get("x-api-key")
 
@@ -164,10 +195,13 @@ async def get_current_api_key(request: Request, db: Session = Depends(get_db)):
                 api_key = _record_to_dict_sqlite(api_key)
 
     if not api_key:
+        _record_auth_failure(request)
         raise HTTPException(status_code=401, detail="Invalid API key")
     if not is_key_usable(api_key):
+        _record_auth_failure(request)
         raise HTTPException(status_code=401, detail="API key revoked or expired")
     if not tenant or tenant.get("status") != "active":
+        _record_auth_failure(request)
         raise HTTPException(status_code=401, detail="Tenant inactive")
 
     # update last used
