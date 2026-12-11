@@ -1,5 +1,5 @@
 import re
-from typing import List, Set, Tuple
+from typing import List, Optional, Set, Tuple
 from app.schemas.image_schema import ImageResult
 from app.services.image_assessment import assess_result
 from app.services.query_processor import KNOWN_BRANDS, ProcessedQuery, normalize_text
@@ -67,12 +67,53 @@ def _extract_sizes(text: str) -> Set[str]:
     }
 
 
+# Declared-size phrasing without a unit, common on marketplace listings
+# ("Packaging Size: 300", "Pack Size - 500"). The number is real size
+# evidence but its unit is unknown, so it is compared numerically against
+# the requested size rather than canonically.
+DECLARED_SIZE_RE = re.compile(
+    r"\b(?:pack(?:age)?s?|size)\s*[:\-–]?\s*(\d+(?:\.\d+)?)\s*"
+    r"(kg|gm?|ml|l|ltr|litres?|liters?)?\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_declared_sizes(text: str):
+    """(canonical_sizes, unitless_numbers) declared via 'size:' phrasing.
+
+    Unit-ful declarations are already covered by _extract_sizes; the
+    unitless numbers are returned separately for numeric comparison.
+    """
+    canon: Set[str] = set()
+    unitless = set()
+    for value, unit in DECLARED_SIZE_RE.findall(normalize_text(text)):
+        if unit:
+            canon.add(_canonical_size(value, unit))
+        else:
+            unitless.add(float(value))
+    return canon, unitless
+
+
 def _size_conflict(query_norm: str, prod_name: str) -> bool:
     """True when both sides state a size and none of them agree. A missing
-    size on either side is neutral: absence of evidence is not a conflict."""
+    size on either side is neutral: absence of evidence is not a conflict.
+    A unitless declared size ("Packaging Size: 300") conflicts when its
+    number cannot equal any requested size under any unit."""
     q_sizes = _extract_sizes(query_norm)
     t_sizes = _extract_sizes(prod_name)
-    return bool(q_sizes and t_sizes and not (q_sizes & t_sizes))
+    if q_sizes and t_sizes and not (q_sizes & t_sizes):
+        return True
+    if q_sizes:
+        q_numbers = {
+            float(m.group(1))
+            for s in q_sizes
+            for m in [re.match(r"(\d+(?:\.\d+)?)", s)]
+            if m
+        }
+        _, declared_unitless = _extract_declared_sizes(prod_name)
+        if any(n not in q_numbers for n in declared_unitless):
+            return True
+    return False
 
 
 def _without_sizes(tokens) -> Set[str]:
@@ -537,6 +578,17 @@ def calculate_relevance(
         score = min(score, SIZE_MISMATCH_SCORE)
         match_type = "generic_keyword"
 
+    # A requested package size the title does not confirm cannot claim
+    # exact-product identity: brand + product evidence caps at same_brand.
+    # Branded queries only; unbranded matches keep their own semantics.
+    q_sizes = _extract_sizes(query_norm)
+    if q_brand and match_type == "exact_product" and q_sizes:
+        t_sizes = _extract_sizes(prod_name)
+        _, t_unitless = _extract_declared_sizes(prod_name)
+        if not (t_sizes & q_sizes) and not t_unitless:
+            match_type = "same_brand"
+            score = min(score, BRAND_ONLY_BASE_SCORE + BRAND_ONLY_BONUS)
+
     # Blank packaging mockups, design templates and stock illustrations
     # carry product words but are not photographs of the product: they
     # never claim exact identity.
@@ -546,6 +598,31 @@ def calculate_relevance(
 
     score = max(0.0, min(1.0, score))
     return round(score, 2), match_type
+
+
+def brand_evidence_brand(result: dict, query_info) -> Optional[str]:
+    """Display brand when the candidate's own title/metadata affirmatively
+    evidences the queried brand, else None.
+
+    Provider brand extraction can fail while identity matching still proves
+    the brand (e.g. a DDGS title containing "Bovonto"). This keeps matching
+    evidence separate from extracted metadata: it never invents a brand,
+    it only reports the queried brand when title evidence supports it.
+    """
+    q_brand = normalize_text(query_info.brand or "")
+    if not q_brand:
+        return None
+    prod_name = normalize_text(result.get("product_name") or "")
+    raw_brand = result.get("brand") or ""
+    brand = normalize_text(raw_brand)
+    detected = _known_brands_in_text(prod_name) | _known_brands_in_text(raw_brand)
+    matched = (
+        q_brand in brand
+        or q_brand in prod_name
+        or (brand and brand in q_brand)
+        or q_brand in detected
+    )
+    return query_info.brand if matched else None
 
 
 def rank_and_filter_results(
@@ -573,6 +650,12 @@ def rank_and_filter_results(
         relevance, match_type = calculate_relevance(item, query_info)
         if not is_relevant_score(relevance):
             continue
+
+        # Identity evidence outranks provider metadata gaps: when the title
+        # affirmatively evidences the queried brand, the result is branded
+        # even if the provider failed to extract a brand field.
+        if brand_evidence_brand(item, query_info):
+            is_unbranded = False
 
         # Independent quality-contract dimensions (Stage 3.62B): provenance,
         # presentation and usage rights are metadata, never substitutes for

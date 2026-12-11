@@ -94,7 +94,9 @@ def _current_relevance(entry: dict, query_info):
     Re-score a cached entry with the current ranking logic, so stored
     relevance values from older ranking rules cannot bypass the live
     relevance contract (for example the fresh-produce identity gate).
-    Returns a score, or None when the entry lacks metadata to score safely.
+    Returns (score, match_type), or None when the entry lacks metadata to
+    score safely. match_type is returned so cached entries cannot keep a
+    stale classification (e.g. exact_product) after rules tighten.
     """
     if query_info is None:
         return None
@@ -109,10 +111,10 @@ def _current_relevance(entry: dict, query_info):
         if live_category:
             rescored_entry["category"] = live_category
 
-        score, _match_type = calculate_relevance(rescored_entry, query_info)
+        score, match_type = calculate_relevance(rescored_entry, query_info)
     except Exception:
         return None
-    return float(score)
+    return float(score), match_type
 
 
 def filter_cached_images(
@@ -140,12 +142,27 @@ def filter_cached_images(
         # Re-score with the current ranking logic whenever the entry carries
         # enough metadata. Stored relevance from older ranking rules is only
         # a fallback for entries that cannot be re-scored safely.
-        current_score = _current_relevance(entry, query_info)
-        if current_score is not None:
+        current = _current_relevance(entry, query_info)
+        if current is not None:
+            current_score, current_match_type = current
             if current_score < MIN_RELEVANCE_THRESHOLD:
                 continue
             rescored = dict(entry)
             rescored["relevance"] = round(current_score, 2)
+            rescored["match_type"] = current_match_type
+            # Brand metadata backfill: provider extraction can fail while
+            # identity evidence still proves the brand. Cached entries
+            # written before this fix keep is_unbranded=true/brand=null;
+            # correct them on read without touching stored documents.
+            try:
+                from app.services.image_ranker import brand_evidence_brand
+                brand_hit = brand_evidence_brand(entry, query_info)
+                if brand_hit and rescored.get("is_unbranded"):
+                    rescored["is_unbranded"] = False
+                    if not rescored.get("brand"):
+                        rescored["brand"] = brand_hit
+            except Exception:
+                pass
             # Stage 3.62B/C: backfill the independent quality dimensions on
             # read so cache entries written before they existed still carry
             # current provenance/presentation/rights metadata. Cached values

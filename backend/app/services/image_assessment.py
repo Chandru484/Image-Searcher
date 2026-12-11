@@ -166,6 +166,91 @@ STOCK_AGENCY_DOMAINS = {
     "123rf.com", "depositphotos.com", "adobestock.com",
 }
 
+# ---------------------------------------------------------------------------
+# Source-page type (Stage 3.64): a page that merely mentions the product is
+# not a product listing. News articles, packaging-design portfolios and
+# company pages are classified honestly so callers can distinguish a
+# genuine sellable-product photograph from editorial imagery.
+# ---------------------------------------------------------------------------
+
+PAGE_TYPE_PRODUCT_LISTING = "product_listing"
+PAGE_TYPE_EDITORIAL = "editorial"
+PAGE_TYPE_DESIGN_PORTFOLIO = "design_portfolio"
+PAGE_TYPE_UNKNOWN = "unknown"
+
+# News / trade-press domains: imagery is editorial, not a catalogue shot.
+EDITORIAL_DOMAIN_HINTS = (
+    "tribuneindia.com", "timesofindia.indiatimes.com", "indiatimes.com",
+    "hindustantimes.com", "livemint.com", "economictimes.indiatimes.com",
+    "ndtv.com", "news18.com", "thehindu.com", "indianexpress.com",
+    "outlookindia.com", "business-standard.com", "moneycontrol.com",
+    "techcircle.in", "foodinfotech.com", "foodpackagingnetwork.com",
+    "packagingeurope.com", "packworld.com", "reuters.com", "bbc.com",
+    "cnn.com", "nytimes.com", "theguardian.com", "techcrunch.com",
+)
+EDITORIAL_PATH_HINTS = (
+    "/news/", "/article", "/articles/", "/press-release",
+    "/pressrelease", "/blog/", "/opinion/",
+)
+# Portfolio / packaging-design showcase pages: mockups and case studies,
+# not photographs of the sellable product.
+DESIGN_PORTFOLIO_PATH_HINTS = (
+    "packaging-design", "/portfolio", "case-study", "case_study",
+    "/our-work", "/designs/", "brand-identity",
+)
+# B2B marketplaces host genuine seller product listings.
+MARKETPLACE_DOMAINS = {
+    "indiamart.com", "tradeindia.com", "exportersindia.com",
+    "alibaba.com", "globalsources.com", "made-in-china.com",
+    "exportersindia.in",
+}
+# Retailer product-page path shapes (best-effort; domain lists above
+# already cover the major ones).
+LISTING_PATH_HINTS = (
+    "/products/", "/product/", "/pd/", "/proddetail", "/prn/",
+    "/p/", "/item/", "/listing/",
+)
+
+
+def classify_page_type(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Classify the source page as product_listing / editorial /
+    design_portfolio / unknown from domain and URL-path evidence only.
+    Never infers visual suitability from the URL alone."""
+    source_url = result.get("source_url") or ""
+    domain = _domain_of(source_url) or _domain_of(result.get("image_url") or "")
+    path = ""
+    try:
+        path = urlparse(source_url if "://" in source_url else f"https://{source_url}").path.lower()
+    except Exception:
+        path = ""
+
+    if not domain and not path:
+        return {"page_type": PAGE_TYPE_UNKNOWN, "page_type_evidence": "no source URL"}
+
+    if any(h in domain for h in EDITORIAL_DOMAIN_HINTS) or any(
+        h in path for h in EDITORIAL_PATH_HINTS
+    ):
+        return {
+            "page_type": PAGE_TYPE_EDITORIAL,
+            "page_type_evidence": f"editorial/news page on {domain or 'unknown domain'}",
+        }
+    if any(h in path for h in DESIGN_PORTFOLIO_PATH_HINTS):
+        return {
+            "page_type": PAGE_TYPE_DESIGN_PORTFOLIO,
+            "page_type_evidence": f"packaging-design/portfolio page on {domain or 'unknown domain'}",
+        }
+    if _domain_matches(domain, MARKETPLACE_DOMAINS) or any(
+        h in path for h in LISTING_PATH_HINTS
+    ):
+        return {
+            "page_type": PAGE_TYPE_PRODUCT_LISTING,
+            "page_type_evidence": f"product listing page on {domain or 'unknown domain'}",
+        }
+    return {
+        "page_type": PAGE_TYPE_UNKNOWN,
+        "page_type_evidence": f"unclassified page on {domain or 'unknown domain'}",
+    }
+
 
 def _parse_resolution(text: Optional[str]):
     """Parse '2736 x 3648' style resolution -> megapixels or None."""
@@ -191,7 +276,21 @@ def assess_presentation(result: Dict[str, Any]) -> Dict[str, Any]:
     source_url = result.get("source_url") or ""
     domain = _domain_of(source_url) or _domain_of(result.get("image_url") or "")
 
+    page = classify_page_type(result)
+    page_type = page["page_type"]
+
     # --- negative presentation evidence -------------------------------------
+    if page_type == PAGE_TYPE_EDITORIAL:
+        score -= 0.20
+        flags.append("editorial_page")
+    elif page_type == PAGE_TYPE_DESIGN_PORTFOLIO:
+        score -= 0.15
+        flags.append("design_portfolio_page")
+    elif page_type == PAGE_TYPE_PRODUCT_LISTING:
+        score += 0.05
+        flags.append("product_listing_page")
+
+    # --- negative presentation evidence (title/domain phrases) ---------------
     if any(p in title for p in PRESENTATION_NEGATIVE_PHRASES):
         score -= 0.30
         flags.append("promotional_or_template_title")
@@ -234,6 +333,7 @@ def assess_presentation(result: Dict[str, Any]) -> Dict[str, Any]:
         "presentation_score": score,
         "presentation_flags": flags,
         "white_background": white_bg,
+        **page,
     }
 
 
@@ -328,5 +428,7 @@ __all__ = [
     "RIGHTS_VERIFIED", "RIGHTS_CONDITIONAL", "RIGHTS_NONCOMMERCIAL",
     "RIGHTS_UNKNOWN", "RIGHTS_PROHIBITED",
     "classify_provenance", "assess_presentation", "classify_usage_rights",
-    "assess_result",
+    "classify_page_type", "assess_result",
+    "PAGE_TYPE_PRODUCT_LISTING", "PAGE_TYPE_EDITORIAL",
+    "PAGE_TYPE_DESIGN_PORTFOLIO", "PAGE_TYPE_UNKNOWN",
 ]
