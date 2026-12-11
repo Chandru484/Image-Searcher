@@ -14,6 +14,7 @@ from app.providers.openproductsfacts import OpenProductsFactsProvider
 from app.providers.openverse import OpenverseProvider
 from app.providers.ddgs import DDGSImageProvider
 from app.providers.tavily import TavilyImageProvider
+from app.providers.serper import SerperImageProvider, serper_configured
 from app.providers.ai_manager import AIProviderManager as AIManager
 from app.services.image_ranker import calculate_relevance
 from app.services.image_validator import is_valid_url_syntax, normalize_image_url
@@ -136,6 +137,20 @@ class ImageSearchManager:
                 priority=6,
             ),
         ]
+
+        # Serper Google Images: optional finite-budget provider. Only joins
+        # the batch when SERPER_ENABLED=true and SERPER_API_KEY is set, so
+        # the default provider set and order are unchanged.
+        if serper_configured():
+            configs.append(
+                ProviderConfig(
+                    name="Serper Images",
+                    provider=SerperImageProvider(),
+                    timeout=float(os.getenv("SERPER_TIMEOUT_SECONDS", "10")),
+                    enabled=True,
+                    priority=1,  # same tier as DDGS; stable sort keeps DDGS first
+                )
+            )
 
         self.providers = sorted(configs, key=lambda c: c.priority)
 
