@@ -143,10 +143,11 @@ async def test_batch_endpoint_rescores_cached_images(monkeypatch):
     assert "Fresh Dragon Fruit" in names
 
 
-# ------------------------- 4. cached DDGS-first order is preserved on hits
+# -------------------- 4. cached results follow the quality-first policy
 
 @pytest.mark.asyncio
-async def test_cached_ddgs_first_order_preserved(monkeypatch):
+async def test_cached_mixed_sources_trim_to_ddgs(monkeypatch):
+    """A stale cache doc mixing DDGS and fallback providers returns DDGS only."""
     doc = _cached_doc([
         _cached_img(
             "Aavin Milk", 0.99, source="DDGS Images",
@@ -167,4 +168,29 @@ async def test_cached_ddgs_first_order_preserved(monkeypatch):
         unbranded=False, source=None, _rl=None,
     )
     sources = [r.source for r in response.results]
-    assert sources == ["DDGS Images", "Open Food Facts"]
+    assert sources == ["DDGS Images"]
+
+
+@pytest.mark.asyncio
+async def test_cached_facts_only_doc_keeps_all_results(monkeypatch):
+    """When DDGS produced nothing acceptable, cached fallback results stay."""
+    doc = _cached_doc([
+        _cached_img(
+            "Aavin Milk", 1.0, source="Open Food Facts",
+            category="Packaged Groceries", brand="Aavin", unbranded=False,
+            url="https://example.com/off1.jpg",
+        ),
+        _cached_img(
+            "Aavin Milk", 0.9, source="Open Beauty Facts",
+            category="Packaged Groceries", brand="Aavin", unbranded=False,
+            url="https://example.com/obf.jpg",
+        ),
+    ], query="Aavin Milk")
+    doc["category"] = "Packaged Groceries"
+    _patch_mongo(monkeypatch, doc)
+
+    response = await search_api.search_product_images(
+        q="Aavin Milk", limit=5, category="all",
+        unbranded=False, source=None, _rl=None,
+    )
+    assert len(response.results) == 2

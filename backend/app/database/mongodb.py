@@ -156,9 +156,15 @@ def filter_cached_images(
             kept.append(entry)
         else:
             continue
-        if len(kept) >= max_items:
-            break
-    return kept
+
+    # Quality-first policy: when accepted DDGS images are present, results
+    # from other providers are not kept just to fill empty slots. Documents
+    # cached before this policy may mix providers; the DDGS entries are the
+    # ones the current search behavior would have returned.
+    if any((i.get("source") or "") == "DDGS Images" for i in kept):
+        kept = [i for i in kept if (i.get("source") or "") == "DDGS Images"]
+
+    return kept[:max_items]
 
 
 def init_mongo_indexes():

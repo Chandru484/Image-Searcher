@@ -16,7 +16,7 @@ from app.providers.ddgs import DDGSImageProvider
 from app.providers.tavily import TavilyImageProvider
 from app.providers.ai_manager import AIProviderManager as AIManager
 from app.services.image_ranker import calculate_relevance
-from app.services.image_validator import normalize_image_url
+from app.services.image_validator import is_valid_url_syntax, normalize_image_url
 from app.services.telemetry import log_search_event, query_label, sanitize_query_text
 from app.thresholds import (
     MIN_RELEVANCE_THRESHOLD,
@@ -66,9 +66,12 @@ class ImageSearchManager:
     """
     Centralized manager for orchestrating multiple image search providers.
     Handles provider prioritization, timeouts, error isolation, and result aggregation.
-    DDGS Images runs first because it is free and needs no API key. The fact
-    providers and Openverse run only when DDGS gives fewer relevant images than
-    the requested limit. Tavily runs last, and only when enabled.
+    DDGS Images runs first because it is free and needs no API key. When DDGS
+    produces at least one acceptable image (relevant, valid URL, deduplicated),
+    fallback providers are skipped entirely: five is a maximum, not a target,
+    and lower-quality results are never appended to fill empty slots. The fact
+    providers, Openverse and Tavily run only when DDGS produces zero acceptable
+    images. Tavily also requires TAVILY_ENABLED and remaining budget.
     """
 
     def __init__(self):
@@ -196,10 +199,18 @@ class ImageSearchManager:
         tavily_budget: Optional[dict] = None,
         deadline: Optional[float] = None,
         collected: Optional[List[Dict[str, Any]]] = None,
+        exclude_ddgs: bool = False,
     ) -> List[Dict[str, Any]]:
         """
-        Free-first search: run free providers and DDGS first. Run Tavily only when
-        enabled, budget allows, and free results are below MIN_FREE_RESULTS.
+        Quality-first search: run DDGS first. Fallback providers run only when
+        DDGS produces zero acceptable images (relevant, valid URL, unique).
+        Accepted DDGS images are returned as-is, up to the requested limit;
+        other providers never append results just to reach the limit.
+
+        exclude_ddgs skips the DDGS phase entirely. It is used by the service
+        rescue path when every acceptable DDGS image fails the display-time
+        quality checks, so fallback providers get their chance instead of the
+        search returning an empty result.
 
         deadline is an asyncio loop time. Before a new fallback phase starts the
         manager checks it, so remaining phases are skipped instead of letting an
@@ -214,6 +225,8 @@ class ImageSearchManager:
         if deadline is None:
             deadline = loop.time() + SEARCH_TIMEOUT_SECONDS
         providers = self.get_providers_for_category(query_info, unbranded_only)
+        if exclude_ddgs:
+            providers = [p for p in providers if p.name != "DDGS Images"]
         # Stop asking more providers only when the requested number of images is met.
         target = max(1, limit)
         logger.info(
@@ -265,6 +278,7 @@ class ImageSearchManager:
         # Phase 1: DDGS first. It is free and needs no API key.
         ddgs_configs = [p for p in providers if p.name == "DDGS Images"]
         aggregated: List[Dict[str, Any]] = []
+        ddgs_acceptable = 0
         if ddgs_configs:
             ddgs_results = await self._search_batch(
                 configs=ddgs_configs,
@@ -275,6 +289,7 @@ class ImageSearchManager:
             )
             self._record_batch(ddgs_results, aggregated, collected)
             ddgs_relevant = self._relevant_count(aggregated, query_info)
+            ddgs_acceptable = self._acceptable_count(aggregated, query_info)
             logger.info(
                 "DDGS Images first: %d raw image(s), %d relevant (need %d) [%s]",
                 len(ddgs_results),
@@ -282,153 +297,172 @@ class ImageSearchManager:
                 target,
                 self._format_source_counts(ddgs_results),
             )
-            if ddgs_relevant >= target:
+            if ddgs_acceptable > 0:
                 logger.info(
-                    "DDGS Images gave enough images for %s. Fallback providers are skipped.",
+                    "DDGS Images produced %d acceptable image(s) for %s. "
+                    "Fallback providers are skipped; five is a maximum, not a target.",
+                    ddgs_acceptable,
                     query_label(query),
                 )
             else:
                 logger.info(
-                    "DDGS Images gave too few relevant images for %s. Moving to the next provider.",
+                    "DDGS Images produced no acceptable images for %s. "
+                    "Moving to fallback providers.",
                     query_label(query),
                 )
 
-        # Phase 2: free providers only if DDGS relevant results are insufficient.
-        relevant_count = self._relevant_count(aggregated, query_info)
-        if relevant_count < target and deadline_reached():
-            log_search_event(
-                "fallback_skipped",
-                query=query,
-                provider_group="facts",
-                reason="deadline",
-                relevant_count=relevant_count,
-            )
-        elif relevant_count < target:
-            fact_configs = [
-                p for p in providers
-                if p.name not in ("DDGS Images", "Tavily Images", "Openverse")
-            ]
-            if fact_configs:
-                fact_results = await self._search_batch(
-                    configs=fact_configs,
-                    client=client,
+        if ddgs_acceptable == 0:
+            # Phase 2: free providers only if DDGS relevant results are insufficient.
+            relevant_count = self._relevant_count(aggregated, query_info)
+            if relevant_count < target and deadline_reached():
+                log_search_event(
+                    "fallback_skipped",
                     query=query,
-                    query_info=query_info,
-                    limit=limit * 2,
+                    provider_group="facts",
+                    reason="deadline",
+                    relevant_count=relevant_count,
                 )
-                self._record_batch(fact_results, aggregated, collected)
-        elif ddgs_configs:
-            logger.info(
-                "Facts providers skipped for %s: already %d relevant image(s).",
-                query_label(query),
-                relevant_count,
-            )
+            elif relevant_count < target:
+                fact_configs = [
+                    p for p in providers
+                    if p.name not in ("DDGS Images", "Tavily Images", "Openverse")
+                ]
+                if fact_configs:
+                    fact_results = await self._search_batch(
+                        configs=fact_configs,
+                        client=client,
+                        query=query,
+                        query_info=query_info,
+                        limit=limit * 2,
+                    )
+                    self._record_batch(fact_results, aggregated, collected)
+            elif ddgs_configs:
+                logger.info(
+                    "Facts providers skipped for %s: already %d relevant image(s).",
+                    query_label(query),
+                    relevant_count,
+                )
 
-        # Phase 3: Openverse supplementary only if still insufficient.
-        relevant_count = self._relevant_count(aggregated, query_info)
-        if relevant_count < target and deadline_reached():
-            log_search_event(
-                "fallback_skipped",
-                query=query,
-                provider_group="openverse",
-                reason="deadline",
-                relevant_count=relevant_count,
-            )
-        elif relevant_count < target:
-            openverse_configs = [p for p in providers if p.name == "Openverse"]
-            if openverse_configs:
-                ov_results = await self._search_batch(
-                    configs=openverse_configs,
-                    client=client,
+            # Phase 3: Openverse supplementary only if still insufficient.
+            relevant_count = self._relevant_count(aggregated, query_info)
+            if relevant_count < target and deadline_reached():
+                log_search_event(
+                    "fallback_skipped",
                     query=query,
-                    query_info=query_info,
-                    limit=limit * 2,
+                    provider_group="openverse",
+                    reason="deadline",
+                    relevant_count=relevant_count,
                 )
-                self._record_batch(ov_results, aggregated, collected)
-        else:
+            elif relevant_count < target:
+                openverse_configs = [p for p in providers if p.name == "Openverse"]
+                if openverse_configs:
+                    ov_results = await self._search_batch(
+                        configs=openverse_configs,
+                        client=client,
+                        query=query,
+                        query_info=query_info,
+                        limit=limit * 2,
+                    )
+                    self._record_batch(ov_results, aggregated, collected)
+            else:
+                logger.info(
+                    "Openverse skipped for %s: already %d relevant image(s).",
+                    query_label(query),
+                    relevant_count,
+                )
+
+            free_count = self._relevant_count(aggregated, query_info)
             logger.info(
-                "Openverse skipped for %s: already %d relevant image(s).",
+                "Free providers done for %s: %d relevant image(s) [%s]",
                 query_label(query),
-                relevant_count,
+                free_count,
+                self._format_source_counts(aggregated),
+            )
+            log_search_event(
+                "free_results",
+                query=query,
+                language=query_info.detected_language,
+                unique_relevant=free_count,
+                total_raw=len(aggregated),
+                min_free_results=MIN_FREE_RESULTS,
+                target_results=target,
             )
 
-        free_count = self._relevant_count(aggregated, query_info)
-        logger.info(
-            "Free providers done for %s: %d relevant image(s) [%s]",
-            query_label(query),
-            free_count,
-            self._format_source_counts(aggregated),
-        )
-        log_search_event(
-            "free_results",
-            query=query,
-            language=query_info.detected_language,
-            unique_relevant=free_count,
-            total_raw=len(aggregated),
-            min_free_results=MIN_FREE_RESULTS,
-            target_results=target,
-        )
-
-        # Phase 4: Tavily only if needed.
-        tavily_configs = [p for p in providers if p.name == "Tavily Images"]
-        if tavily_configs and TAVILY_ENABLED:
-            tavily_provider = tavily_configs[0].provider
-            if getattr(tavily_provider, "is_configured", True):
-                if free_count < target and deadline_reached():
-                    log_search_event(
-                        "tavily_decision",
-                        query=query,
-                        eligible=False,
-                        reason="deadline",
-                        free_count=free_count,
-                    )
-                elif free_count < target:
-                    log_search_event(
-                        "tavily_decision",
-                        query=query,
-                        eligible=True,
-                        reason="insufficient_free_results",
-                        free_count=free_count,
-                    )
-                    reserved = False
-                    async with tavily_budget["lock"]:
-                        if tavily_budget["remaining"] > 0:
-                            tavily_budget["remaining"] -= 1
-                            tavily_budget["attempted"] += 1
-                            reserved = True
-                    if reserved:
-                        logger.info("Tavily eligible for %s (free=%d)", query_label(query), free_count)
-                        tavily_results = await self._search_batch(
-                            configs=tavily_configs,
-                            client=client,
+            # Phase 4: Tavily only if needed.
+            tavily_configs = [p for p in providers if p.name == "Tavily Images"]
+            if tavily_configs and TAVILY_ENABLED:
+                tavily_provider = tavily_configs[0].provider
+                if getattr(tavily_provider, "is_configured", True):
+                    if free_count < target and deadline_reached():
+                        log_search_event(
+                            "tavily_decision",
                             query=query,
-                            query_info=query_info,
-                            limit=limit * 2,
+                            eligible=False,
+                            reason="deadline",
+                            free_count=free_count,
                         )
-                        self._record_batch(tavily_results, aggregated, collected)
+                    elif free_count < target:
+                        log_search_event(
+                            "tavily_decision",
+                            query=query,
+                            eligible=True,
+                            reason="insufficient_free_results",
+                            free_count=free_count,
+                        )
+                        reserved = False
                         async with tavily_budget["lock"]:
-                            tavily_budget["completed"] += 1
+                            if tavily_budget["remaining"] > 0:
+                                tavily_budget["remaining"] -= 1
+                                tavily_budget["attempted"] += 1
+                                reserved = True
+                        if reserved:
+                            logger.info("Tavily eligible for %s (free=%d)", query_label(query), free_count)
+                            tavily_results = await self._search_batch(
+                                configs=tavily_configs,
+                                client=client,
+                                query=query,
+                                query_info=query_info,
+                                limit=limit * 2,
+                            )
+                            self._record_batch(tavily_results, aggregated, collected)
+                            async with tavily_budget["lock"]:
+                                tavily_budget["completed"] += 1
+                        else:
+                            logger.info("Tavily skipped for %s: budget exhausted", query_label(query))
                     else:
-                        logger.info("Tavily skipped for %s: budget exhausted", query_label(query))
+                        logger.info(
+                            "Tavily skipped for %s: sufficient free results (%d)",
+                            query_label(query),
+                            free_count,
+                        )
+                        log_search_event(
+                            "tavily_decision",
+                            query=query,
+                            eligible=False,
+                            reason="sufficient_free_results",
+                            free_count=free_count,
+                        )
                 else:
-                    logger.info(
-                        "Tavily skipped for %s: sufficient free results (%d)",
-                        query_label(query),
-                        free_count,
-                    )
-                    log_search_event(
-                        "tavily_decision",
-                        query=query,
-                        eligible=False,
-                        reason="sufficient_free_results",
-                        free_count=free_count,
-                    )
+                    logger.info("Tavily skipped for %s: not configured", query_label(query))
+                    log_search_event("tavily_decision", query=query, eligible=False, reason="not_configured")
             else:
-                logger.info("Tavily skipped for %s: not configured", query_label(query))
-                log_search_event("tavily_decision", query=query, eligible=False, reason="not_configured")
+                logger.info("Tavily skipped for %s: disabled", query_label(query))
+                log_search_event("tavily_decision", query=query, eligible=False, reason="disabled")
+
+
         else:
-            logger.info("Tavily skipped for %s: disabled", query_label(query))
-            log_search_event("tavily_decision", query=query, eligible=False, reason="disabled")
+            logger.info(
+                "Fallback providers skipped for %s: DDGS Images already produced %d acceptable image(s).",
+                query_label(query),
+                ddgs_acceptable,
+            )
+            log_search_event(
+                "fallback_skipped",
+                query=query,
+                provider_group="all",
+                reason="ddgs_acceptable",
+                ddgs_acceptable=ddgs_acceptable,
+            )
 
         log_search_event(
             "search_complete",
@@ -472,6 +506,26 @@ class ImageSearchManager:
         for item in aggregated:
             raw_url = item.get("image_url")
             if not raw_url:
+                continue
+            try:
+                relevance, _ = calculate_relevance(item, query_info)
+            except Exception:
+                relevance = 0.0
+            if is_relevant_score(relevance):
+                urls.add(normalize_image_url(raw_url))
+        return len(urls)
+
+    def _acceptable_count(self, items: List[Dict[str, Any]], query_info: ProcessedQuery) -> int:
+        """
+        Count unique relevant images whose URL is also syntactically valid.
+        This is the DDGS acceptance contract: an image only counts when it
+        would survive URL validation later in the pipeline, so invalid or
+        duplicate-only DDGS output still triggers the fallback providers.
+        """
+        urls = set()
+        for item in items:
+            raw_url = item.get("image_url")
+            if not raw_url or not is_valid_url_syntax(raw_url):
                 continue
             try:
                 relevance, _ = calculate_relevance(item, query_info)

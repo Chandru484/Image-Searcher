@@ -175,7 +175,9 @@ async def _no_pending_tasks():
 
 @pytest.mark.asyncio
 async def test_completed_ddgs_phase_survives_later_phase_cancel():
-    ddgs = FakeProvider([_tomato("https://example.com/ddgs.jpg")])
+    # The DDGS image is below the relevance threshold, so it is not
+    # acceptable and the fallback providers still run.
+    ddgs = FakeProvider([_plain("Toy Car", url="https://example.com/ddgs.jpg")])
     facts = FakeProvider([_tomato("https://example.com/facts.jpg")])
     slow = FakeProvider([_tomato("https://example.com/slow.jpg")], delay=10)
     manager = _manager([
@@ -221,6 +223,7 @@ async def test_outer_timeout_returns_completed_phase_results(monkeypatch):
         async def search_all(
             self, client, query, query_info, limit=5, unbranded_only=False,
             source_filter=None, tavily_budget=None, deadline=None, collected=None,
+            exclude_ddgs=False,
         ):
             collected.append(dict(item))
             await asyncio.sleep(5)
@@ -254,7 +257,7 @@ async def test_ddgs_timeout_before_results_is_safe(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_partial_results_have_no_duplicates():
-    ddgs = FakeProvider([_tomato("https://example.com/1.jpg")])
+    ddgs = FakeProvider([_plain("Toy Car", url="https://example.com/1.jpg")])
     facts = FakeProvider([_tomato("https://example.com/2.jpg")])
     slow = FakeProvider([_tomato("https://example.com/3.jpg")], delay=10)
     manager = _manager([

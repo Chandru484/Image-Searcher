@@ -94,7 +94,9 @@ def test_relevant_count_ignores_unrelated_items():
 # ------------------------------------------------------------- fallback rules
 
 @pytest.mark.asyncio
-async def test_fallback_runs_when_unique_relevant_results_are_low():
+async def test_fallback_skipped_when_ddgs_has_acceptable_results():
+    # Quality-first: one acceptable DDGS image is the final answer. Fallback
+    # providers must not append results just to reach the limit of five.
     ddgs = FakeProvider([_tomato("https://example.com/ddgs.jpg")])
     facts = FakeProvider([_tomato("https://example.com/facts.jpg")])
     manager = _manager([
@@ -104,9 +106,10 @@ async def test_fallback_runs_when_unique_relevant_results_are_low():
     q = process_query("tomato")
     results = await manager.search_all(_client(), "tomato", q, limit=5)
     assert ddgs.calls == 1
-    assert facts.calls == 1
+    assert facts.calls == 0
+    assert len(results) == 1
+    assert results[0]["image_url"] == "https://example.com/ddgs.jpg"
     assert MIN_FREE_RESULTS == 3
-    assert len(results) == 2
 
 
 @pytest.mark.asyncio
@@ -126,9 +129,12 @@ async def test_fallback_skipped_when_enough_unique_results():
 
 
 @pytest.mark.asyncio
-async def test_fallback_runs_when_ddgs_below_requested_limit(caplog):
-    # 3 of 5 requested: DDGS alone is not enough, so the next provider runs.
-    ddgs = FakeProvider([_tomato(f"https://example.com/{i}.jpg") for i in range(3)])
+async def test_fallback_runs_when_ddgs_has_no_acceptable_results(caplog):
+    # DDGS items below the relevance threshold are not acceptable, so the
+    # fallback providers still run.
+    ddgs = FakeProvider([
+        _tomato(f"https://example.com/{i}.jpg", name="Toy Car") for i in range(3)
+    ])
     facts = FakeProvider([_tomato("https://example.com/facts.jpg")])
     manager = _manager([
         _config("DDGS Images", ddgs, priority=1),
@@ -140,13 +146,14 @@ async def test_fallback_runs_when_ddgs_below_requested_limit(caplog):
     assert ddgs.calls == 1
     assert facts.calls == 1
     assert len(results) == 4
-    assert "Moving to the next provider" in caplog.text
-    assert "DDGS Images: 5 images" not in caplog.text
+    assert "Moving to fallback providers" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_deadline_skips_fallback_and_keeps_partial_results(caplog):
-    ddgs = FakeProvider([_tomato("https://example.com/ddgs.jpg")])
+    # Relevant score but an invalid URL: not acceptable, so the fallback
+    # phase is entered and the deadline check still applies.
+    ddgs = FakeProvider([_tomato("notaurl")])
     facts = FakeProvider([_tomato("https://example.com/facts.jpg")])
     manager = _manager([
         _config("DDGS Images", ddgs, priority=1),

@@ -46,6 +46,7 @@ class ImageSearchService:
         unbranded_only: bool = False,
         source_filter: Optional[str] = None,
         tavily_budget: Optional[dict] = None,
+        _fallback_retry: bool = False,
     ) -> SearchResponse:
         """
         Execute unified product image search using centralized provider manager.
@@ -86,6 +87,7 @@ class ImageSearchService:
                         tavily_budget=tavily_budget,
                         deadline=deadline,
                         collected=partial_results,
+                        exclude_ddgs=_fallback_retry,
                     ),
                     timeout=SEARCH_TIMEOUT + SEARCH_TIMEOUT_GRACE_SECONDS,
                 )
@@ -178,6 +180,40 @@ class ImageSearchService:
                 alive,
                 key=lambda r: 0 if (getattr(r, "source", "") or "") == "DDGS Images" else 1,
             )[:limit]
+
+        # Rescue path: acceptable DDGS images suppressed the fallback providers,
+        # but every one of them failed the display checks (dead link, non-image
+        # content, unusable aspect ratio). Retry once without DDGS so the
+        # fallback providers get their chance instead of returning nothing.
+        # The retry cannot loop: exclude_ddgs means no DDGS items can appear in
+        # its aggregated results, so this condition cannot hold a second time.
+        if (
+            not _fallback_retry
+            and not ranked_results
+            and not source_filter
+            and aggregated_raw
+            and all((i.get("source") or "") == "DDGS Images" for i in aggregated_raw)
+            and self.manager._acceptable_count(list(aggregated_raw), query_info) > 0
+        ):
+            logger.warning(
+                "All acceptable DDGS images failed display checks for %s; "
+                "retrying once with fallback providers only",
+                query_label(query),
+            )
+            log_search_event(
+                "fallback_retry",
+                query=query,
+                reason="ddgs_results_unusable",
+            )
+            return await self.search(
+                query=query,
+                category_filter=category_filter,
+                limit=limit,
+                unbranded_only=unbranded_only,
+                source_filter=source_filter,
+                tavily_budget=tavily_budget,
+                _fallback_retry=True,
+            )
 
         # Groq per-image validation removed: it is rate-limited in practice and
         # never filters (it keeps images on any error), while adding several
