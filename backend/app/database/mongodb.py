@@ -89,11 +89,12 @@ def clean_mongo_doc(data: dict) -> dict:
     return cleaned
 
 
-def _legacy_relevance(entry: dict, query_info):
+def _current_relevance(entry: dict, query_info):
     """
-    Score a legacy record that has no stored relevance value.
-    Returns a score at or above the threshold, or None when the record has too
-    little metadata to verify it safely. Never claims 0.70 without evidence.
+    Re-score a cached entry with the current ranking logic, so stored
+    relevance values from older ranking rules cannot bypass the live
+    relevance contract (for example the fresh-produce identity gate).
+    Returns a score, or None when the entry lacks metadata to score safely.
     """
     if query_info is None:
         return None
@@ -111,8 +112,6 @@ def _legacy_relevance(entry: dict, query_info):
         score, _match_type = calculate_relevance(rescored_entry, query_info)
     except Exception:
         return None
-    if float(score) < MIN_RELEVANCE_THRESHOLD:
-        return None
     return float(score)
 
 
@@ -123,10 +122,11 @@ def filter_cached_images(
 ) -> List[dict]:
     """
     Apply the relevance contract and the requested limit to cached images.
-    Current records with relevance below the threshold are not returned.
-    Legacy records without a relevance value are re-scored from stored
-    metadata when a query is available. A legacy record that cannot be scored
-    safely is treated as a cache miss.
+    Entries with enough metadata are always re-scored with the current
+    ranking logic, so stored relevance from older ranking rules cannot
+    bypass the live contract. Entries that cannot be re-scored safely fall
+    back to their stored relevance value; legacy records without one are
+    treated as a cache miss.
     """
     if not images:
         return []
@@ -137,7 +137,17 @@ def filter_cached_images(
             entry = img
         else:
             entry = img.model_dump() if hasattr(img, "model_dump") else dict(img)
-        if "relevance" in entry:
+        # Re-score with the current ranking logic whenever the entry carries
+        # enough metadata. Stored relevance from older ranking rules is only
+        # a fallback for entries that cannot be re-scored safely.
+        current_score = _current_relevance(entry, query_info)
+        if current_score is not None:
+            if current_score < MIN_RELEVANCE_THRESHOLD:
+                continue
+            rescored = dict(entry)
+            rescored["relevance"] = round(current_score, 2)
+            kept.append(rescored)
+        elif "relevance" in entry:
             try:
                 if float(entry.get("relevance")) < MIN_RELEVANCE_THRESHOLD:
                     continue
@@ -145,12 +155,7 @@ def filter_cached_images(
                 continue
             kept.append(entry)
         else:
-            legacy_score = _legacy_relevance(entry, query_info)
-            if legacy_score is None:
-                continue
-            rescored = dict(entry)
-            rescored["relevance"] = round(legacy_score, 2)
-            kept.append(rescored)
+            continue
         if len(kept) >= max_items:
             break
     return kept

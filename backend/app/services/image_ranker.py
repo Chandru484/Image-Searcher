@@ -53,6 +53,13 @@ MOCKUP_TITLE_PHRASES = {
 # Score given when a title carries mockup/design-template evidence.
 MOCKUP_MATCH_SCORE = 0.60
 
+# Package-size tokens ("1kg", "500g", "2l") describe quantity, not product
+# identity, so they must not be required in a result title.
+SIZE_TOKEN_RE = re.compile(
+    r"^\d+(\.\d+)?\s*(kg|gm?|ml|l|ltr|litres?|liters?|packs?|pk|x\d+)$",
+    re.IGNORECASE,
+)
+
 # Brand-only queries ask for the brand, not one exact product. These results
 # are accepted as brand-level matches and never claim exact product identity.
 BRAND_ONLY_BASE_SCORE = 0.80
@@ -265,7 +272,7 @@ def calculate_relevance(
     # words of the title. Sizes and packaging words are ignored.
     query_brand_tokens = _brand_tokens(q_brand)
     query_product_terms = getattr(query_info, "product_terms", None)
-    if query_product_terms is None:
+    if not query_product_terms:
         query_product_terms = [
             t for t in (cleaned_tokens - query_brand_tokens - GENERIC_TITLE_TOKENS)
             if len(t) > 1 or t.isdigit()
@@ -279,6 +286,20 @@ def calculate_relevance(
     product_covered = bool(product_words) and all(
         _has_title_match(w, title_product_words) for w in product_words
     )
+
+    # Fresh-produce identity gate: form words ("fresh", "root", "whole"...) and
+    # package sizes are not product identity. A fresh-produce result must
+    # still name the actual product words, so matching only a modifier such
+    # as "dragon" cannot pass for "dragon fruit".
+    fresh_identity_ok = True
+    if query_info.is_fresh_produce:
+        fresh_identity_words = {
+            w for w in product_words
+            if w not in FRESH_FORM_TOKENS and not SIZE_TOKEN_RE.match(w)
+        }
+        fresh_identity_ok = not fresh_identity_words or all(
+            _has_title_match(w, title_product_words) for w in fresh_identity_words
+        )
     has_product_evidence = (not product_words) or bool(product_overlap)
 
     # A brand key with product words, such as "parle-g", must appear in full.
@@ -338,10 +359,10 @@ def calculate_relevance(
         if is_exact_phrase or evidence_overlap >= 0.8:
             score = 0.96 + min(0.04, 0.04 * evidence_overlap)
             match_type = "exact_product"
-        elif cat and (cat == query_info.category or query_info.is_fresh_produce) and evidence_overlap > 0:
+        elif cat and (cat == query_info.category or query_info.is_fresh_produce) and evidence_overlap > 0 and fresh_identity_ok:
             score = 0.85 + (0.10 * evidence_overlap)
             match_type = "category_match"
-        elif evidence_overlap >= 0.5:
+        elif evidence_overlap >= 0.5 and fresh_identity_ok:
             score = 0.70 + (0.10 * (evidence_overlap - 0.5))
             match_type = "generic_keyword"
         else:
