@@ -3,7 +3,7 @@ import SearchBar from "../components/SearchBar";
 import CategoryFilter from "../components/CategoryFilter";
 import SourceFilter from "../components/SourceFilter";
 import ImageGallery from "../components/ImageGallery";
-import { searchImages } from "../services/api";
+import { searchImages, API_BASE } from "../services/api";
 import { AlertCircle, ShoppingBag, Search } from "lucide-react";
 
 export default function Home({
@@ -45,7 +45,7 @@ export default function Home({
       if (err.code === "ERR_NETWORK" || err.message?.includes("Network Error") || !err.response) {
         msg = "Backend API is not running on port 8001. Start it in PowerShell with: python run_backend.py";
       } else if (err.response?.status === 404) {
-        msg = "Backend server returned 404. Ensure StoreImage Finder is running on http://127.0.0.1:8001.";
+        msg = `Backend server returned 404. Ensure the API is reachable at ${API_BASE}.`;
       } else if (err.response?.data?.detail) {
         msg = err.response.data.detail;
       }

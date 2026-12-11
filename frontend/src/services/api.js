@@ -1,7 +1,8 @@
 import axios from "axios";
+import { resolveApiBase } from "./apiConfig";
 
-// Connect directly to StoreImage Finder FastAPI backend on port 8001
-const API_BASE = "http://127.0.0.1:8001";
+// Backend base URL: VITE_API_BASE at build time, else local dev backend.
+export const API_BASE = resolveApiBase(import.meta.env);
 
 // Route remote images through the backend so sites that block hotlinking still show.
 export const proxiedImageUrl = (url) => {
