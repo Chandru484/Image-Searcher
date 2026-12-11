@@ -79,6 +79,23 @@ PROCESSED_FORM_TOKENS = {
     "powder", "paste", "sauce", "ketchup", "puree", "soup", "chips",
     "crisps", "flakes", "fries", "syrup", "juice", "extract", "podi", "thool",
 }
+
+# Explicitly registered compound product words. When a result title contains
+# one of these tokens, its parts are also exposed for product-identity
+# matching, so a query for "paste" can match the title word "toothpaste".
+# Only listed compounds are split; there is no unrestricted substring or
+# fuzzy matching ("price" never matches "rice").
+COMPOUND_WORD_PARTS = {
+    "toothpaste": {"tooth", "paste"},
+    "toothbrush": {"tooth", "brush"},
+    "handwash": {"hand", "wash"},
+    "dishwash": {"dish", "wash"},
+    "haircare": {"hair", "care"},
+    "skincare": {"skin", "care"},
+    "groundnut": {"ground", "nut"},
+    "sunfloweroil": {"sunflower", "oil"},
+    "milkpowder": {"milk", "powder"},
+}
 FRESH_FORM_TOKENS = {
     "fresh", "raw", "root", "roots", "whole", "leaf", "leaves",
     "bulb", "bulbs", "stick", "sticks",
@@ -126,7 +143,21 @@ def _title_product_words(text: str, brand_tokens: Set[str]) -> Set[str]:
     tokens -= GENERIC_TITLE_TOKENS | brand_tokens
     # Pure digits are kept: variant/stage numbers ("lactogen 1") are real
     # product identity, unlike single-letter noise.
-    return {t for t in tokens if len(t) > 1 or t.isdigit()}
+    words = {t for t in tokens if len(t) > 1 or t.isdigit()}
+    # Registered compounds also expose their parts ("toothpaste" -> "paste").
+    for token in tokens:
+        words |= COMPOUND_WORD_PARTS.get(token, set())
+    return words
+
+
+def _compound_expand(tokens: Set[str]) -> Set[str]:
+    """Replace registered compound tokens with their component words, so a
+    one-word query ("handwash") matches titles written as "hand wash" and
+    vice versa. Only listed compounds are expanded."""
+    expanded: Set[str] = set()
+    for token in tokens:
+        expanded |= COMPOUND_WORD_PARTS.get(token, {token})
+    return expanded
 
 
 def _token_match(a: str, b: str) -> bool:
@@ -161,6 +192,27 @@ def _phrase_in(phrase: str, text: str) -> bool:
     if not phrase or not text:
         return False
     return f" {_phrase_norm(phrase)} " in f" {_phrase_norm(text)} "
+
+
+def _phrase_in_or_plural(phrase: str, text: str) -> bool:
+    """Word-boundary phrase containment tolerant of a trailing plural
+    ('s'/'es') on the phrase's last token: 'tomato' matches 'tomatoes',
+    but 'rice' never matches 'price'."""
+    if _phrase_in(phrase, text):
+        return True
+    p = _phrase_norm(phrase)
+    t = _phrase_norm(text)
+    if not p or not t:
+        return False
+    head, _, last = p.rpartition(" ")
+    last_pat = re.escape(last) + r"(?:e?s)?"
+    pattern = (
+        r"(?<!\w)"
+        + (re.escape(head) + r"\s+" if head else "")
+        + last_pat
+        + r"(?!\w)"
+    )
+    return re.search(pattern, t) is not None
 
 
 def _form_conflict(query_tokens: Set[str], prod_tokens: Set[str]) -> bool:
@@ -222,6 +274,14 @@ def calculate_relevance(
     query_norm = query_info.normalized_query
     query_tokens = set(tokenize(query_norm))
     prod_tokens = set(tokenize(prod_name))
+    # Compound-aware evidence view: registered compounds also contribute their
+    # parts ("toothpaste" counts as "tooth" + "paste") so queries like
+    # "tooth paste" can match the compound title. Negative/form checks keep
+    # the raw prod_tokens so a compound part is never treated as a literal
+    # product-form token it does not contain.
+    prod_evidence_tokens = set(prod_tokens)
+    for token in prod_tokens:
+        prod_evidence_tokens |= COMPOUND_WORD_PARTS.get(token, set())
 
     if not prod_name:
         # No title evidence: keep only a weak hint for a brandless photo.
@@ -230,20 +290,31 @@ def calculate_relevance(
     cleaned_norm = normalize_text(query_info.cleaned_terms)
     cleaned_tokens = set(tokenize(cleaned_norm))
 
-    evidence_overlap = len(query_tokens & prod_tokens) / max(len(query_tokens), 1)
+    query_evidence_tokens = _compound_expand(query_tokens)
+    evidence_overlap = (
+        len(query_evidence_tokens & prod_evidence_tokens)
+        / max(len(query_evidence_tokens), 1)
+    )
     if cleaned_tokens:
+        cleaned_evidence_tokens = _compound_expand(cleaned_tokens)
         evidence_overlap = max(
             evidence_overlap,
-            len(cleaned_tokens & prod_tokens) / max(len(cleaned_tokens), 1),
+            len(cleaned_evidence_tokens & prod_evidence_tokens)
+            / max(len(cleaned_evidence_tokens), 1),
         )
     token_overlap = evidence_overlap
 
+    # Exact-phrase checks use word boundaries, never raw substring matching:
+    # "rice" must not match inside "price".
     is_exact_phrase = (
         (query_norm == prod_name)
-        or (query_norm in prod_name)
-        or (prod_name in query_norm)
+        or _phrase_in_or_plural(query_norm, prod_name)
+        or _phrase_in_or_plural(prod_name, query_norm)
     )
-    if cleaned_norm and (cleaned_norm in prod_name or prod_name in cleaned_norm):
+    if cleaned_norm and (
+        _phrase_in_or_plural(cleaned_norm, prod_name)
+        or _phrase_in_or_plural(prod_name, cleaned_norm)
+    ):
         is_exact_phrase = True
 
     detected_brands = _known_brands_in_text(prod_name) | _known_brands_in_text(raw_brand or "")
@@ -318,9 +389,9 @@ def calculate_relevance(
     # queries, but a form word the user asked for is never a negative.
     has_negative = False
     if not q_brand or brand_matched:
-        neg_terms = _negative_terms(query_tokens, query_norm)
-        has_negative = any(nt in prod_tokens for nt in neg_terms)
-    form_conflict = _form_conflict(query_tokens, prod_tokens)
+        neg_terms = _negative_terms(query_evidence_tokens, query_norm)
+        has_negative = any(nt in prod_evidence_tokens for nt in neg_terms)
+    form_conflict = _form_conflict(query_evidence_tokens, prod_evidence_tokens)
 
     if q_brand:
         # Scenario A: user asked for a brand.

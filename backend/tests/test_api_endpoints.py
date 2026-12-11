@@ -187,6 +187,9 @@ def test_batch_search_endpoint(monkeypatch):
 
     from app.services.image_search import ImageSearchService
     monkeypatch.setattr(ImageSearchService, "search", mock_search)
+    # Keep the test hermetic: a reachable MongoDB must not serve cache hits
+    # that bypass the mocked live search.
+    monkeypatch.setattr("app.api.search.is_mongo_connected", lambda: False)
 
     req = BatchSearchRequest(
         queries=["Aavin Milk", "Idhayam Sesame Oil", "முருங்கைக்காய்"],
