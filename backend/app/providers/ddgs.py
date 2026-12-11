@@ -7,8 +7,10 @@ from typing import List, Optional
 
 import httpx
 from app.providers.base import BaseImageProvider
+from app.services.image_ranker import calculate_relevance, is_relevant_score
+from app.services.image_validator import is_valid_url_syntax
 from app.services.query_processor import ProcessedQuery, build_provider_query
-from app.services.telemetry import query_label, sanitize_query_text
+from app.services.telemetry import log_search_event, query_label, sanitize_query_text
 
 logger = logging.getLogger("store_image_finder.providers.ddgs")
 
@@ -93,25 +95,43 @@ class DDGSImageProvider(BaseImageProvider):
                 await asyncio.sleep(self._min_interval - elapsed)
             self._last_call_time = time.time()
 
+            call_start = time.perf_counter()
             try:
                 results = await asyncio.wait_for(
                     asyncio.to_thread(self._search_ddgs, search_query, max_results),
                     timeout=self.timeout,
                 )
+                latency_ms = (time.perf_counter() - call_start) * 1000
                 logger.info(
                     "DDGS Images: returned %d image(s) on attempt %d",
                     len(results), attempt,
                 )
+                self._emit_result_stats(
+                    query, results, query_info, requested=max_results,
+                    latency_ms=latency_ms, provider_success=True,
+                )
                 return results
             except asyncio.TimeoutError:
+                latency_ms = (time.perf_counter() - call_start) * 1000
                 logger.warning("DDGS Images: request timeout after %.0fs", self.timeout)
+                self._emit_result_stats(
+                    query, [], query_info, requested=max_results,
+                    latency_ms=latency_ms, provider_success=False,
+                    rejection_reason_summary="timeout",
+                )
                 return []
             except Exception as e:
+                latency_ms = (time.perf_counter() - call_start) * 1000
                 is_rate_limit = "ratelimit" in type(e).__name__.lower() or "rate" in str(e).lower()
                 if attempt >= max_attempts or not is_rate_limit:
                     logger.warning(
                         "DDGS Images search failed: %s",
                         sanitize_query_text(e, search_query, query),
+                    )
+                    self._emit_result_stats(
+                        query, [], query_info, requested=max_results,
+                        latency_ms=latency_ms, provider_success=False,
+                        rejection_reason_summary=f"error:{type(e).__name__}",
                     )
                     return []
                 logger.warning(
@@ -123,6 +143,51 @@ class DDGSImageProvider(BaseImageProvider):
                 await asyncio.sleep(backoff)
 
         return []
+
+    @staticmethod
+    def _emit_result_stats(
+        query: str,
+        results: List[dict],
+        query_info: ProcessedQuery,
+        requested: int,
+        latency_ms: float,
+        provider_success: bool,
+        rejection_reason_summary: str = "",
+    ) -> None:
+        """Emit structured raw/filtered counts for DDGS image results.
+
+        Counts use the same relevance contract as the final pipeline so
+        Render-vs-local SERP differences are directly comparable. Never logs
+        keys, secrets, or full result payloads.
+        """
+        try:
+            raw = len(results)
+            valid = 0
+            relevant = 0
+            for item in results:
+                if is_valid_url_syntax(item.get("image_url")):
+                    valid += 1
+                try:
+                    score, _ = calculate_relevance(item, query_info)
+                except Exception:
+                    score = 0.0
+                if is_relevant_score(score):
+                    relevant += 1
+            log_search_event(
+                "ddgs_image_results",
+                query=query,
+                requested_count=requested,
+                raw_result_count=raw,
+                valid_image_count=valid,
+                relevant_image_count=relevant,
+                rejected_image_count=raw - relevant,
+                latency_ms=round(latency_ms, 1),
+                provider_success=provider_success,
+                rejection_reason_summary=rejection_reason_summary,
+            )
+        except Exception:
+            # Telemetry must never break a search.
+            pass
 
     def _search_ddgs(self, search_query: str, max_results: int) -> List[dict]:
         """Blocking DDGS image search call."""

@@ -11,7 +11,7 @@ python-multipart>=0.0.9
 pymongo>=4.6.0
 tavily-python>=0.5.0
 groq>=0.5.0
-ddgs>=0.2.1
+ddgs==9.16.1
 
 # Optional: AI/ML dependencies (install when AI verification is enabled)
 # transformers>=4.38.0
