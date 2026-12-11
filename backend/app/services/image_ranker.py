@@ -612,10 +612,139 @@ def rank_and_filter_results(
     return scored_items[:limit]
 
 
+def _domain_of(url: str) -> str:
+    """Privacy-safe origin domain for diagnostics (no path/query)."""
+    try:
+        from urllib.parse import urlparse
+        host = urlparse(url if "://" in url else f"https://{url}").netloc.lower()
+        return host[4:] if host.startswith("www.") else host
+    except Exception:
+        return ""
+
+
+def diagnose_candidates(
+    raw_results: List[dict],
+    query_info: ProcessedQuery,
+) -> dict:
+    """
+    Stage 3.62C — privacy-safe candidate-level rejection diagnostics.
+
+    Replays the same funnel the pipeline applies (valid URL -> dedupe ->
+    relevance) and reports, per candidate, the provider, origin domain,
+    truncated title, score, match_type and machine-readable rejection
+    reasons. No query text, secrets or personal data are included.
+    """
+    from app.services.image_validator import is_valid_url_syntax, normalize_image_url
+
+    query_norm = query_info.normalized_query
+    query_tokens = set(tokenize(query_norm))
+    query_evidence_tokens = _without_sizes(_compound_expand(query_tokens))
+    q_brand = normalize_text(query_info.brand or "")
+    neg_terms = _negative_terms(query_evidence_tokens, query_norm)
+
+    seen_urls = set()
+    accepted = 0
+    reason_counts: dict = {}
+    rejections: List[dict] = []
+    valid_count = 0
+
+    def bump(reason: str) -> None:
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+
+    for item in raw_results:
+        provider = item.get("source") or "unknown"
+        title = (item.get("product_name") or "")[:80]
+        domain = _domain_of(item.get("image_url") or "")
+        base = {"provider": provider, "domain": domain, "title": title}
+
+        url = item.get("image_url") or ""
+        if not is_valid_url_syntax(url):
+            bump("invalid_url")
+            if len(rejections) < 12:
+                rejections.append({**base, "decision": "rejected", "reasons": ["invalid_url"]})
+            continue
+        valid_count += 1
+
+        norm_url = normalize_image_url(url)
+        if norm_url in seen_urls:
+            bump("duplicate")
+            if len(rejections) < 12:
+                rejections.append({**base, "decision": "rejected", "reasons": ["duplicate"]})
+            continue
+        seen_urls.add(norm_url)
+
+        try:
+            score, match_type = calculate_relevance(item, query_info)
+        except Exception:
+            score, match_type = 0.0, "generic_keyword"
+
+        if not is_relevant_score(score):
+            reasons = ["below_threshold"]
+            prod_name = normalize_text(item.get("product_name") or "")
+            prod_evidence = set(tokenize(prod_name))
+            for token in prod_evidence:
+                prod_evidence |= COMPOUND_WORD_PARTS.get(token, set())
+            prod_evidence = _without_sizes(prod_evidence)
+            detected = _known_brands_in_text(prod_name) | _known_brands_in_text(
+                item.get("brand") or ""
+            )
+            if q_brand:
+                brand_hit = (
+                    q_brand in normalize_text(item.get("brand") or "")
+                    or q_brand in prod_name
+                    or q_brand in detected
+                )
+                if not brand_hit and (detected - {q_brand} or item.get("brand")):
+                    reasons.append("brand_mismatch")
+                elif not brand_hit:
+                    reasons.append("missing_brand_evidence")
+            if _size_conflict(query_norm, prod_name):
+                reasons.append("package_size_mismatch")
+            if any(nt in prod_evidence for nt in neg_terms):
+                reasons.append("negative_product_form")
+            if _form_conflict(query_evidence_tokens, prod_evidence):
+                reasons.append("product_form_conflict")
+            if match_type == "generic_keyword" and score <= WRONG_PRODUCT_SCORE + 0.01:
+                reasons.append("wrong_product_or_variant")
+            if _has_mockup_evidence(prod_name):
+                reasons.append("mockup_or_template")
+            for r in reasons:
+                bump(r)
+            if len(rejections) < 12:
+                rejections.append({
+                    **base,
+                    "decision": "rejected",
+                    "score": round(score, 2),
+                    "match_type": match_type,
+                    "reasons": reasons,
+                })
+            continue
+
+        accepted += 1
+        bump("accepted")
+        if len(rejections) < 12:
+            rejections.append({
+                **base,
+                "decision": "accepted",
+                "score": round(score, 2),
+                "match_type": match_type,
+            })
+
+    return {
+        "raw_candidates": len(raw_results),
+        "valid_url_candidates": valid_count,
+        "unique_candidates": len(seen_urls),
+        "accepted_candidates": accepted,
+        "reason_counts": reason_counts,
+        "candidates": rejections,
+    }
+
+
 __all__ = [
     "MIN_RELEVANCE_THRESHOLD",
     "NEGATIVE_KEYWORDS",
     "calculate_relevance",
+    "diagnose_candidates",
     "rank_and_filter_results",
     "tokenize",
 ]

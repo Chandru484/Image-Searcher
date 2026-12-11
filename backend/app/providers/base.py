@@ -5,8 +5,54 @@ import httpx
 if TYPE_CHECKING:
     from app.services.query_processor import ProcessedQuery
 
+import time
+from email.utils import parsedate_to_datetime
+
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_USER_AGENT = "StoreImageFinder/1.0 (https://github.com/storeimagefinder; contact: info@storeimagefinder.local)"
+
+# Upper bound for honoring Retry-After so a hostile/buggy header cannot park
+# a provider for hours.
+MAX_RETRY_AFTER_SECONDS = 600.0
+
+
+class ProviderHTTPError(Exception):
+    """A provider returned a non-success HTTP status.
+
+    Carries enough structure for telemetry and cooldown handling without
+    leaking response bodies or credentials.
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None,
+                 retry_after: float = 0.0):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = max(0.0, float(retry_after or 0.0))
+
+
+class ProviderRateLimitError(ProviderHTTPError):
+    """HTTP 429 (or equivalent throttle). retry_after comes from Retry-After."""
+
+
+def retry_after_seconds(response, default: float = 0.0) -> float:
+    """Parse a Retry-After header (delta-seconds or HTTP-date)."""
+    try:
+        value = response.headers.get("retry-after")
+    except Exception:
+        return default
+    if not value:
+        return default
+    value = value.strip()
+    try:
+        return max(0.0, min(float(value), MAX_RETRY_AFTER_SECONDS))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(value)
+        delta = dt.timestamp() - time.time()
+        return max(0.0, min(delta, MAX_RETRY_AFTER_SECONDS))
+    except Exception:
+        return default
 
 
 class BaseImageProvider(ABC):

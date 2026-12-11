@@ -11,7 +11,7 @@ from app.services.image_validator import (
     is_valid_url_syntax,
     score_image_quality,
 )
-from app.services.image_ranker import rank_and_filter_results
+from app.services.image_ranker import diagnose_candidates, rank_and_filter_results
 from app.services.image_search_manager import ImageSearchManager
 from app.providers.base import BaseImageProvider
 from app.services.query_processor import ProcessedQuery
@@ -137,6 +137,23 @@ class ImageSearchService:
             len(deduped),
             len(ranked_results),
         )
+
+        # Stage 3.62C: structured, privacy-safe per-candidate rejection
+        # diagnostics so "N raw -> 0 ranked" is explainable from logs alone.
+        try:
+            diag = diagnose_candidates(aggregated_raw, query_info)
+            log_search_event(
+                "candidate_screen",
+                query=query,
+                raw_candidates=diag["raw_candidates"],
+                valid_url_candidates=diag["valid_url_candidates"],
+                unique_candidates=diag["unique_candidates"],
+                accepted_candidates=diag["accepted_candidates"],
+                reason_counts=diag["reason_counts"],
+                candidates=diag["candidates"],
+            )
+        except Exception:
+            logger.debug("candidate diagnostics failed", exc_info=True)
 
         # Drop dead links and low-quality photos (hand-held shots, dark shelves).
         # Clean white-background product images are kept first.

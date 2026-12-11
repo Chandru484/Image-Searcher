@@ -146,6 +146,18 @@ def filter_cached_images(
                 continue
             rescored = dict(entry)
             rescored["relevance"] = round(current_score, 2)
+            # Stage 3.62B/C: backfill the independent quality dimensions on
+            # read so cache entries written before they existed still carry
+            # current provenance/presentation/rights metadata. Cached values
+            # are never overwritten - only missing fields are filled.
+            try:
+                from app.services.image_assessment import assess_result
+                assessment = assess_result(entry)
+                for key, value in assessment.items():
+                    if rescored.get(key) is None:
+                        rescored[key] = value
+            except Exception:
+                pass
             kept.append(rescored)
         elif "relevance" in entry:
             try:

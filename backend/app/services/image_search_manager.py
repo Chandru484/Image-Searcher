@@ -60,6 +60,12 @@ class SearchResult:
     success: bool = True
     error: Optional[str] = None
     latency_ms: float = 0.0
+    # Seconds the provider asked us to wait (Retry-After); 0 = no throttle.
+    retry_after: float = 0.0
+    # Machine-readable failure category for telemetry.
+    error_kind: str = ""
+    # Upstream HTTP status when the failure came from an HTTP response.
+    status_code: Optional[int] = None
 
 
 class ImageSearchManager:
@@ -77,6 +83,10 @@ class ImageSearchManager:
     def __init__(self):
         self.providers: List[ProviderConfig] = []
         self.ai_manager: Optional[AIManager] = None
+        # provider name -> loop-time until which the provider is throttled.
+        # Set from Retry-After on HTTP 429 so a cooled-down provider is not
+        # hammered on every search.
+        self._provider_cooldowns: Dict[str, float] = {}
         self._init_providers()
         self._init_ai_manager()
 
@@ -547,8 +557,33 @@ class ImageSearchManager:
         if not configs:
             return []
 
-        tasks = []
+        # Skip providers inside a Retry-After cooldown instead of calling a
+        # throttled upstream again.
+        cooldowns = getattr(self, "_provider_cooldowns", None)
+        if cooldowns is None:
+            cooldowns = self._provider_cooldowns = {}
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        active_configs = []
         for config in configs:
+            until = cooldowns.get(config.name, 0.0)
+            if until > now:
+                remaining = round(until - now, 1)
+                log_search_event(
+                    "provider_skipped",
+                    provider=config.name,
+                    reason="rate_limit_cooldown",
+                    retry_after_seconds=remaining,
+                )
+                logger.info(
+                    "Provider %s skipped: rate-limit cooldown %.0fs remaining",
+                    config.name, remaining,
+                )
+                continue
+            active_configs.append(config)
+
+        tasks = []
+        for config in active_configs:
             task = self._search_with_timeout(
                 config=config,
                 client=client,
@@ -562,7 +597,10 @@ class ImageSearchManager:
 
         aggregated: List[Dict[str, Any]] = []
         for i, result in enumerate(results):
-            provider_name = configs[i].name
+            provider_name = active_configs[i].name
+            if isinstance(result, SearchResult) and result.retry_after > 0:
+                # Provider asked us to wait (Retry-After / 429).
+                cooldowns[provider_name] = loop.time() + result.retry_after
             if isinstance(result, Exception):
                 error_category = type(result).__name__
                 logger.warning("Provider %s failed: %s", provider_name, error_category)
@@ -580,6 +618,8 @@ class ImageSearchManager:
                     provider=provider_name,
                     success=result.success,
                     error=sanitize_query_text(result.error, query),
+                    error_kind=result.error_kind or None,
+                    http_status=getattr(result, "status_code", None),
                     images=len(result.images or []),
                     latency_ms=round(result.latency_ms, 1),
                 )
@@ -642,15 +682,31 @@ class ImageSearchManager:
                 success=False,
                 error=f"Timeout after {config.timeout}s",
                 latency_ms=latency,
+                error_kind="timeout",
             )
         except Exception as e:
             latency = (time.perf_counter() - start) * 1000
+            status_code = getattr(e, "status_code", None)
+            retry_after = float(getattr(e, "retry_after", 0.0) or 0.0)
+            if status_code == 429 or retry_after > 0:
+                kind = "rate_limited"
+            elif status_code is not None:
+                kind = f"http_{status_code}"
+            elif isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+                kind = "connection"
+            elif isinstance(e, httpx.TimeoutException):
+                kind = "timeout"
+            else:
+                kind = type(e).__name__
             return SearchResult(
                 images=[],
                 provider_name=config.name,
                 success=False,
                 error=str(e),
                 latency_ms=latency,
+                retry_after=retry_after,
+                error_kind=kind,
+                status_code=status_code,
             )
 
     async def verify_with_ai(

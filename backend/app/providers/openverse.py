@@ -4,7 +4,12 @@ import time
 import logging
 from typing import List, Optional, Dict, Any
 import httpx
-from app.providers.base import BaseImageProvider
+from app.providers.base import (
+    BaseImageProvider,
+    ProviderHTTPError,
+    ProviderRateLimitError,
+    retry_after_seconds,
+)
 from app.services.query_processor import ProcessedQuery, build_provider_query
 from app.services.telemetry import sanitize_query_text
 
@@ -212,6 +217,21 @@ class OpenverseProvider(BaseImageProvider):
                     if attempt == 0 and not self._use_anonymous:
                         self._use_anonymous = True
                         continue
+                    # Surface throttling/server failures as typed errors so
+                    # telemetry and cooldown logic can distinguish them from
+                    # a genuine "search succeeded with zero results". Other
+                    # client errors (e.g. 400) remain a plain empty result.
+                    if response.status_code == 429:
+                        raise ProviderRateLimitError(
+                            "Openverse rate limited (HTTP 429)",
+                            status_code=429,
+                            retry_after=retry_after_seconds(response),
+                        )
+                    if response.status_code >= 500:
+                        raise ProviderHTTPError(
+                            f"Openverse server error (HTTP {response.status_code})",
+                            status_code=response.status_code,
+                        )
                     return []
 
                 data = response.json()
