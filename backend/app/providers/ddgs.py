@@ -43,6 +43,16 @@ class DDGSImageProvider(BaseImageProvider):
         # DDG image SERPs are egress-IP personalized; the region param ('l')
         # is a cheap ops lever for regional tuning (default unchanged).
         self._region = os.getenv("DDGS_REGION", "us-en").strip() or "us-en"
+        # Stage 3.73: ddgs 'auto' mode runs only ONE images engine per call
+        # (both engines share provider="bing" and are deduplicated, winner
+        # picked at random). Try explicit backends in order so one engine's
+        # block/timeout cannot sink the other.
+        self._backends = [
+            b.strip()
+            for b in os.getenv("DDGS_BACKENDS", "auto,bing,duckduckgo").split(",")
+            if b.strip()
+        ] or ["auto"]
+        self._ddgs_timeout = float(os.getenv("DDGS_TIMEOUT", "10"))
 
     def supports_category(self, category: str, is_fresh_produce: bool = False) -> bool:
         """DDGS supports every category and product type."""
@@ -238,32 +248,54 @@ class DDGSImageProvider(BaseImageProvider):
         results: List[dict] = []
         seen_urls = set()
 
-        with DDGS(timeout=10) as ddgs:
-            for item in ddgs.images(
-                search_query, max_results=max_results, region=self._region
-            ):
-                img_url = item.get("image") or item.get("thumbnail")
-                if not img_url or img_url in seen_urls:
+        last_err: Optional[Exception] = None
+        with DDGS(timeout=self._ddgs_timeout) as ddgs:
+            for backend in self._backends:
+                items: List[dict] = []
+                try:
+                    for item in ddgs.images(
+                        search_query,
+                        max_results=max_results,
+                        region=self._region,
+                        backend=backend,
+                    ):
+                        items.append(item)
+                except Exception as e:
+                    # Engine-level failure (block, timeout, rate limit, empty
+                    # SERP): try the next configured backend before giving up.
+                    last_err = e
+                    logger.info(
+                        "DDGS Images: backend %s failed (%s); trying next",
+                        backend, type(e).__name__,
+                    )
                     continue
-                seen_urls.add(img_url)
+                for item in items:
+                    img_url = item.get("image") or item.get("thumbnail")
+                    if not img_url or img_url in seen_urls:
+                        continue
+                    seen_urls.add(img_url)
 
-                title = item.get("title") or search_query
-                source_url = item.get("url")
+                    title = item.get("title") or search_query
+                    source_url = item.get("url")
 
-                results.append({
-                    "product_name": title[:160] if len(title) > 160 else title,
-                    "brand": None,
-                    "category": "General",
-                    "image_url": img_url,
-                    "thumbnail_url": img_url,
-                    "source": self.name,
-                    "source_url": source_url,
-                    "license": "DuckDuckGo Images (Check site for usage rights)",
-                    "creator": "DDGS",
-                    "is_unbranded": True,
-                })
+                    results.append({
+                        "product_name": title[:160] if len(title) > 160 else title,
+                        "brand": None,
+                        "category": "General",
+                        "image_url": img_url,
+                        "thumbnail_url": img_url,
+                        "source": self.name,
+                        "source_url": source_url,
+                        "license": "DuckDuckGo Images (Check site for usage rights)",
+                        "creator": "DDGS",
+                        "is_unbranded": True,
+                    })
 
-                if len(results) >= max_results:
-                    break
+                    if len(results) >= max_results:
+                        break
+                if results:
+                    return results
 
+        if last_err is not None:
+            raise last_err
         return results
