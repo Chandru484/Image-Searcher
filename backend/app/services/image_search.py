@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import os
+import time
 from typing import List, Optional
 import httpx
 
@@ -18,6 +19,7 @@ from app.services.image_ranker import (
     rank_and_filter_results,
 )
 from app.services.image_assessment import assess_result
+from app.services.ai_cache_verifier import verification_identity
 from app.services.image_search_manager import ImageSearchManager
 from app.providers.base import BaseImageProvider
 from app.services.query_processor import ProcessedQuery
@@ -95,6 +97,10 @@ class ImageSearchService:
                 r.ai_catalogue_quality = getattr(res, "catalogue_quality", None)
             if hasattr(r, "ai_rejection_reason"):
                 r.ai_rejection_reason = getattr(res, "rejection_reason", None)
+            if hasattr(r, "ai_verification_key"):
+                r.ai_verification_key = verification_identity(query_info)
+            if hasattr(r, "ai_verified_at"):
+                r.ai_verified_at = time.time()
 
     async def _recover_with_ai_verification(
         self,
@@ -175,6 +181,8 @@ class ImageSearchService:
                     ai_packaging_visible=getattr(res, "packaging_visible", None),
                     ai_catalogue_quality=getattr(res, "catalogue_quality", None),
                     ai_rejection_reason=None,
+                    ai_verification_key=verification_identity(query_info),
+                    ai_verified_at=time.time(),
                     **assessment,
                 )
             )

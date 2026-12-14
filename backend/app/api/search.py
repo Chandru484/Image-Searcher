@@ -24,6 +24,7 @@ from app.database.mongodb import (
 from app.services.image_validator import score_image_quality, is_allowed_domain
 from app.services.telemetry import log_search_event
 from app.services.rate_limiter import public_search_rate_limit
+from app.services import ai_cache_verifier
 
 # Shared public-route rate-limit dependency (no-op unless RATE_LIMIT_ENABLED).
 _public_search_rl = public_search_rate_limit()
@@ -128,6 +129,31 @@ async def search_product_images(
                 cached_doc.get("images", []), limit=limit_int, query_info=query_info
             )
             cached_images = [ImageResult(**img) for img in cached_images]
+
+            # Stage 3.70B: when AI verification is enabled, drop images with a
+            # confident negative verdict and schedule bounded background
+            # re-verification of images lacking fresh ai_* metadata. The API
+            # response is never delayed; verdicts persist for later hits.
+            if ai_cache_verifier.ai_verify_on_search():
+                cached_images = [
+                    img for img in cached_images
+                    if not ai_cache_verifier.is_ai_rejected(img)
+                ]
+                if cached_images and ai_cache_verifier.has_eligible_cached_images(
+                    cached_doc, query_info
+                ):
+                    ai_cache_verifier.schedule_cached_ai_verification(
+                        doc=cached_doc,
+                        query_info=query_info,
+                        ai_manager=search_manager.ai_manager,
+                        doc_getter=lambda: find_cached_search(
+                            query=clean_q,
+                            normalized_query=norm_q,
+                            unbranded_only=unbranded_bool,
+                            category=query_info.category if explicit_category else None,
+                        ),
+                    )
+
             cached_images = await _drop_dead_images(cached_images)
 
             if cached_images:
@@ -233,6 +259,22 @@ async def search_batch_products(payload: BatchSearchRequest, _rl=Depends(_public
                     query_info=query_info,
                 )
                 cached_images = [ImageResult(**img) for img in cached_images]
+                if ai_cache_verifier.ai_verify_on_search():
+                    cached_images = [
+                        img for img in cached_images
+                        if not ai_cache_verifier.is_ai_rejected(img)
+                    ]
+                    if cached_images and ai_cache_verifier.has_eligible_cached_images(
+                        cached_doc, query_info
+                    ):
+                        ai_cache_verifier.schedule_cached_ai_verification(
+                            doc=cached_doc,
+                            query_info=query_info,
+                            ai_manager=search_manager.ai_manager,
+                            doc_getter=lambda: find_cached_search(
+                                clean_q, norm_q, unbranded_only=payload.unbranded
+                            ),
+                        )
                 log_search_event(
                     "cache",
                     query=clean_q,

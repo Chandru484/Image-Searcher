@@ -321,6 +321,20 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
             "usage_rights": img_dict.get("usage_rights"),
             "usage_rights_evidence": img_dict.get("usage_rights_evidence"),
             "attribution_required": img_dict.get("attribution_required"),
+            # Stage 3.70 AI vision verification metadata (optional).
+            "ai_verified": img_dict.get("ai_verified"),
+            "ai_confidence": img_dict.get("ai_confidence"),
+            "ai_product_match": img_dict.get("ai_product_match"),
+            "ai_brand_match": img_dict.get("ai_brand_match"),
+            "ai_category_match": img_dict.get("ai_category_match"),
+            "ai_reasoning": img_dict.get("ai_reasoning"),
+            "ai_detected_variant": img_dict.get("ai_detected_variant"),
+            "ai_detected_size": img_dict.get("ai_detected_size"),
+            "ai_packaging_visible": img_dict.get("ai_packaging_visible"),
+            "ai_catalogue_quality": img_dict.get("ai_catalogue_quality"),
+            "ai_rejection_reason": img_dict.get("ai_rejection_reason"),
+            "ai_verification_key": img_dict.get("ai_verification_key"),
+            "ai_verified_at": img_dict.get("ai_verified_at"),
         }
         clean_img = clean_mongo_doc(raw_img_doc)
         if not clean_img.get("image_url"):
@@ -370,6 +384,59 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
         return True
     except Exception as e:
         logger.warning(f"Error saving search response to MongoDB: {e}")
+        return False
+
+
+# Only these fields may be written by cache AI re-verification; image URLs,
+# ranking data and all other stored fields are never touched.
+CACHED_IMAGE_AI_FIELDS = frozenset({
+    "ai_verified", "ai_confidence", "ai_product_match", "ai_brand_match",
+    "ai_category_match", "ai_reasoning", "ai_detected_variant",
+    "ai_detected_size", "ai_packaging_visible", "ai_catalogue_quality",
+    "ai_rejection_reason", "ai_verification_key", "ai_verified_at",
+})
+
+
+def update_cached_image_ai_fields(doc: dict, image_url: str, fields: dict) -> bool:
+    """
+    Persist AI verification metadata onto one image inside a cached search
+    document. Uses a positional update so only the matching image's ai_*
+    fields change; URLs, relevance and every other field are preserved.
+    Returns True when a document was modified.
+    """
+    coll = get_image_search_collection()
+    if coll is None or not doc or not image_url or not fields:
+        return False
+
+    set_fields = {
+        f"images.$.{key}": value
+        for key, value in fields.items()
+        if key in CACHED_IMAGE_AI_FIELDS
+    }
+    if not set_fields:
+        return False
+
+    doc_id = doc.get("_id") or doc.get("id")
+    if doc_id is not None:
+        try:
+            from bson import ObjectId
+            if isinstance(doc_id, str):
+                doc_id = ObjectId(doc_id)
+        except Exception:
+            pass
+        flt = {"_id": doc_id, "images.image_url": image_url}
+    else:
+        flt = {
+            "normalized_query": (doc.get("normalized_query") or "").strip().lower(),
+            "unbranded_only": bool(doc.get("unbranded_only", False)),
+            "images.image_url": image_url,
+        }
+
+    try:
+        res = coll.update_one(flt, {"$set": set_fields})
+        return res.modified_count > 0
+    except Exception as e:
+        logger.warning(f"Error updating cached image AI fields: {e}")
         return False
 
 
