@@ -6,7 +6,11 @@ import time
 from typing import List, Optional
 
 import httpx
-from app.providers.base import BaseImageProvider
+from app.providers.base import (
+    BaseImageProvider,
+    ProviderHTTPError,
+    ProviderRateLimitError,
+)
 from app.services.image_ranker import calculate_relevance, is_relevant_score
 from app.services.image_validator import is_valid_url_syntax
 from app.services.query_processor import ProcessedQuery, build_provider_query
@@ -122,25 +126,59 @@ class DDGSImageProvider(BaseImageProvider):
                 return []
             except Exception as e:
                 latency_ms = (time.perf_counter() - call_start) * 1000
-                is_rate_limit = "ratelimit" in type(e).__name__.lower() or "rate" in str(e).lower()
-                if attempt >= max_attempts or not is_rate_limit:
+                exc_name = type(e).__name__
+                exc_msg = str(e).lower()
+                is_rate_limit = (
+                    "ratelimit" in exc_name.lower()
+                    or "rate" in exc_msg
+                    or "429" in exc_msg
+                    or "403" in exc_msg
+                    or "access denied" in exc_msg
+                )
+                if is_rate_limit and attempt < max_attempts:
                     logger.warning(
-                        "DDGS Images search failed: %s",
+                        "DDGS Images: attempt %d/%d rate-limited (%s: %s), retrying",
+                        attempt,
+                        max_attempts,
+                        exc_name,
+                        sanitize_query_text(e, search_query, query),
+                    )
+                    backoff = min(8.0, (2 ** (attempt - 1)) + random.uniform(0, 1))
+                    await asyncio.sleep(backoff)
+                    continue
+
+                if is_rate_limit:
+                    cooldown = float(os.getenv("DDGS_COOLDOWN_SECONDS", "60"))
+                    logger.warning(
+                        "DDGS Images rate-limited after %d attempt(s) (%s): %s",
+                        attempt,
+                        exc_name,
                         sanitize_query_text(e, search_query, query),
                     )
                     self._emit_result_stats(
                         query, [], query_info, requested=max_results,
                         latency_ms=latency_ms, provider_success=False,
-                        rejection_reason_summary=f"error:{type(e).__name__}",
+                        rejection_reason_summary=f"rate_limited:{exc_name}",
                     )
-                    return []
+                    raise ProviderRateLimitError(
+                        f"DDGS rate-limited ({exc_name})",
+                        status_code=429,
+                        retry_after=cooldown,
+                    ) from e
+
                 logger.warning(
-                    "DDGS Images: attempt %d failed (%s), retrying",
-                    attempt,
+                    "DDGS Images search failed (%s): %s",
+                    exc_name,
                     sanitize_query_text(e, search_query, query),
                 )
-                backoff = min(8.0, (2 ** (attempt - 1)) + random.uniform(0, 1))
-                await asyncio.sleep(backoff)
+                self._emit_result_stats(
+                    query, [], query_info, requested=max_results,
+                    latency_ms=latency_ms, provider_success=False,
+                    rejection_reason_summary=f"error:{exc_name}",
+                )
+                raise ProviderHTTPError(
+                    f"DDGS failure ({exc_name}): {sanitize_query_text(e, search_query, query)}"
+                ) from e
 
         return []
 
@@ -197,34 +235,30 @@ class DDGSImageProvider(BaseImageProvider):
         results: List[dict] = []
         seen_urls = set()
 
-        try:
-            with DDGS(timeout=10) as ddgs:
-                for item in ddgs.images(search_query, max_results=max_results):
-                    img_url = item.get("image") or item.get("thumbnail")
-                    if not img_url or img_url in seen_urls:
-                        continue
-                    seen_urls.add(img_url)
+        with DDGS(timeout=10) as ddgs:
+            for item in ddgs.images(search_query, max_results=max_results):
+                img_url = item.get("image") or item.get("thumbnail")
+                if not img_url or img_url in seen_urls:
+                    continue
+                seen_urls.add(img_url)
 
-                    title = item.get("title") or search_query
-                    source_url = item.get("url")
+                title = item.get("title") or search_query
+                source_url = item.get("url")
 
-                    results.append({
-                        "product_name": title[:60] if len(title) > 60 else title,
-                        "brand": None,
-                        "category": "General",
-                        "image_url": img_url,
-                        "thumbnail_url": img_url,
-                        "source": self.name,
-                        "source_url": source_url,
-                        "license": "DuckDuckGo Images (Check site for usage rights)",
-                        "creator": "DDGS",
-                        "is_unbranded": True,
-                    })
+                results.append({
+                    "product_name": title[:160] if len(title) > 160 else title,
+                    "brand": None,
+                    "category": "General",
+                    "image_url": img_url,
+                    "thumbnail_url": img_url,
+                    "source": self.name,
+                    "source_url": source_url,
+                    "license": "DuckDuckGo Images (Check site for usage rights)",
+                    "creator": "DDGS",
+                    "is_unbranded": True,
+                })
 
-                    if len(results) >= max_results:
-                        break
-
-        except Exception as e:
-            logger.warning("DDGS search error: %s", sanitize_query_text(e, search_query))
+                if len(results) >= max_results:
+                    break
 
         return results

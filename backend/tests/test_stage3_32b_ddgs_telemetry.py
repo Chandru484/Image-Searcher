@@ -154,14 +154,16 @@ def test_provider_timeout_reports_failure(provider, telemetry, monkeypatch):
     assert st["raw_result_count"] == 0
 
 
-def test_inner_exception_returns_empty_not_raise(provider, telemetry, monkeypatch):
-    """_search_ddgs swallows inner errors by design -> empty success result."""
+def test_inner_exception_reports_failure_and_raises(provider, telemetry, monkeypatch):
+    """Stage 3.68: _search_ddgs failures must not be silently converted into empty success."""
+    from app.providers.base import ProviderHTTPError
     monkeypatch.setattr(ddgs_mod, "DDGS", FakeDDGS)
     FakeDDGS.exc = RuntimeError("duckduckgo exploded")
-    res = _search(provider)
-    assert res == []  # no exception propagated
+    with pytest.raises(ProviderHTTPError):
+        _search(provider)
     st = _stats(telemetry)
-    assert st["provider_success"] is True
+    assert st["provider_success"] is False
+    assert st["rejection_reason_summary"] == "error:RuntimeError"
     assert st["raw_result_count"] == 0
 
 

@@ -13,6 +13,7 @@ from app.providers.openbeautyfacts import OpenBeautyFactsProvider
 from app.providers.openproductsfacts import OpenProductsFactsProvider
 from app.providers.openverse import OpenverseProvider
 from app.providers.ddgs import DDGSImageProvider
+from app.providers.searxng import SearXNGImageProvider, searxng_configured
 from app.providers.tavily import TavilyImageProvider
 from app.providers.serper import SerperImageProvider, serper_configured
 from app.providers.ai_manager import AIProviderManager as AIManager
@@ -149,6 +150,20 @@ class ImageSearchManager:
                     timeout=float(os.getenv("SERPER_TIMEOUT_SECONDS", "10")),
                     enabled=True,
                     priority=1,  # same tier as DDGS; stable sort keeps DDGS first
+                )
+            )
+
+        # SearXNG Images: optional self-hosted supplemental provider. Only joins
+        # when SEARXNG_ENABLED=true and SEARXNG_URL is set, preserving the frozen
+        # production provider order.
+        if searxng_configured():
+            configs.append(
+                ProviderConfig(
+                    name="SearXNG Images",
+                    provider=SearXNGImageProvider(),
+                    timeout=float(os.getenv("SEARXNG_TIMEOUT_SECONDS", "15")),
+                    enabled=True,
+                    priority=5,
                 )
             )
 
@@ -396,6 +411,24 @@ class ImageSearchManager:
                     relevant_count,
                 )
 
+            # Optional Phase 3b: self-hosted SearXNG supplemental search (only if enabled).
+            if searxng_configured():
+                relevant_count = self._relevant_count(aggregated, query_info)
+                if relevant_count < target and not deadline_reached():
+                    searxng_configs = [
+                        p for p in self.providers
+                        if p.name == "SearXNG Images" and p.enabled
+                    ]
+                    if searxng_configs:
+                        sx_results = await self._search_batch(
+                            configs=searxng_configs,
+                            client=client,
+                            query=query,
+                            query_info=query_info,
+                            limit=limit * 2,
+                        )
+                        self._record_batch(sx_results, aggregated, collected)
+
             free_count = self._relevant_count(aggregated, query_info)
             logger.info(
                 "Free providers done for %s: %d relevant image(s) [%s]",
@@ -493,7 +526,8 @@ class ImageSearchManager:
             "search_complete",
             query=query,
             language=query_info.detected_language,
-            final_count=len(aggregated),
+            raw_candidate_count=len(aggregated),
+            accepted_candidate_count=self._relevant_count(aggregated, query_info),
         )
         return aggregated
 
