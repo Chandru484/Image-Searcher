@@ -24,6 +24,11 @@ class ImageResult(BaseModel):
     ai_brand_match: Optional[str] = Field(None, description="Brand identified by AI")
     ai_category_match: Optional[str] = Field(None, description="Category identified by AI")
     ai_reasoning: Optional[str] = Field(None, description="AI reasoning for verification result")
+    ai_detected_variant: Optional[str] = Field(None, description="Product variant identified by AI")
+    ai_detected_size: Optional[str] = Field(None, description="Package size identified by AI")
+    ai_packaging_visible: Optional[bool] = Field(None, description="Whether genuine product packaging is visible")
+    ai_catalogue_quality: Optional[str] = Field(None, description="AI assessment of catalogue presentation quality")
+    ai_rejection_reason: Optional[str] = Field(None, description="AI rejection reason if deemed unsuitable")
 
     # Stage 3.62B quality-contract dimensions (all optional, backward compatible)
     provenance: Optional[str] = Field(None, description="Image origin: manufacturer_official, authorized_retailer, established_retailer, other_web_source, unknown")

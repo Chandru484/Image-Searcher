@@ -11,7 +11,13 @@ from app.services.image_validator import (
     is_valid_url_syntax,
     score_image_quality,
 )
-from app.services.image_ranker import diagnose_candidates, rank_and_filter_results
+from app.services.image_ranker import (
+    ai_verdict_contradicts_query,
+    diagnose_candidates,
+    is_recoverable_title_gap,
+    rank_and_filter_results,
+)
+from app.services.image_assessment import assess_result
 from app.services.image_search_manager import ImageSearchManager
 from app.providers.base import BaseImageProvider
 from app.services.query_processor import ProcessedQuery
@@ -71,7 +77,7 @@ class ImageSearchService:
             logger.warning("Optional AI verification skipped: %s", e)
             return
         for r, res in zip(targets, ai_results or []):
-            if res is None:
+            if res is None or getattr(res, "infra_error", False):
                 continue
             r.ai_verified = res.is_relevant
             r.ai_confidence = res.confidence
@@ -79,6 +85,100 @@ class ImageSearchService:
             r.ai_brand_match = res.brand_match
             r.ai_category_match = res.category_match
             r.ai_reasoning = res.reasoning
+            if hasattr(r, "ai_detected_variant"):
+                r.ai_detected_variant = getattr(res, "detected_variant", None)
+            if hasattr(r, "ai_detected_size"):
+                r.ai_detected_size = getattr(res, "detected_size", None)
+            if hasattr(r, "ai_packaging_visible"):
+                r.ai_packaging_visible = getattr(res, "packaging_visible", None)
+            if hasattr(r, "ai_catalogue_quality"):
+                r.ai_catalogue_quality = getattr(res, "catalogue_quality", None)
+            if hasattr(r, "ai_rejection_reason"):
+                r.ai_rejection_reason = getattr(res, "rejection_reason", None)
+
+    async def _recover_with_ai_verification(
+        self,
+        deduped: List[dict],
+        already_urls: set,
+        query_info: ProcessedQuery,
+        max_recover: int,
+    ) -> List[ImageResult]:
+        """Recover genuine candidates rejected solely for insufficient title
+        evidence, only when AI_VERIFY_ON_SEARCH=true and AI confirms identity
+        without contradicting brand/size/product rules."""
+        if os.getenv("AI_VERIFY_ON_SEARCH", "false").lower() != "true" or max_recover <= 0:
+            return []
+        mgr = getattr(self.manager, "ai_manager", None)
+        if not mgr or not mgr.is_enabled:
+            return []
+
+        eligible = [
+            item for item in deduped
+            if item.get("image_url") not in already_urls
+            and is_recoverable_title_gap(item, query_info)
+        ][:max_recover]
+        if not eligible:
+            return []
+
+        try:
+            timeout = max(5.0, float(os.getenv("AI_VERIFY_TIMEOUT", "25")))
+            ai_results = await asyncio.wait_for(
+                mgr.verify_batch(
+                    images=[{"image_url": item["image_url"]} for item in eligible],
+                    query=query_info.raw_query,
+                    category=query_info.category or "",
+                    brand=query_info.brand,
+                ),
+                timeout=timeout,
+            )
+        except Exception as e:
+            logger.warning("AI recovery skipped: %s", e)
+            return []
+
+        recovered: List[ImageResult] = []
+        for item, res in zip(eligible, ai_results or []):
+            if res is None or getattr(res, "infra_error", False):
+                continue
+            if not res.is_relevant or float(res.confidence or 0.0) < 0.75:
+                continue
+            if getattr(res, "packaging_visible", None) is False:
+                continue
+            if getattr(res, "rejection_reason", None) is not None:
+                continue
+            if ai_verdict_contradicts_query(res, query_info):
+                continue
+
+            assessment = assess_result(item)
+            is_unbranded = not bool(query_info.brand)
+            recovered.append(
+                ImageResult(
+                    product_name=item.get("product_name") or query_info.raw_query,
+                    brand=None if is_unbranded else query_info.brand,
+                    category=item.get("category") or query_info.category,
+                    image_url=item["image_url"],
+                    thumbnail_url=item.get("thumbnail_url") or item["image_url"],
+                    source=item.get("source", "Unknown Source"),
+                    source_url=item.get("source_url"),
+                    license=item.get("license"),
+                    creator=item.get("creator"),
+                    match_type="same_brand" if query_info.brand else "category_match",
+                    relevance=0.78 if query_info.brand else 0.75,
+                    is_unbranded=is_unbranded,
+                    ai_verified=True,
+                    ai_confidence=res.confidence,
+                    ai_product_match=res.product_match,
+                    ai_brand_match=res.brand_match,
+                    ai_category_match=res.category_match,
+                    ai_reasoning=res.reasoning,
+                    ai_detected_variant=getattr(res, "detected_variant", None),
+                    ai_detected_size=getattr(res, "detected_size", None),
+                    ai_packaging_visible=getattr(res, "packaging_visible", None),
+                    ai_catalogue_quality=getattr(res, "catalogue_quality", None),
+                    ai_rejection_reason=None,
+                    **assessment,
+                )
+            )
+        return recovered
 
     async def search(
         self,
@@ -283,10 +383,30 @@ class ImageSearchService:
         # image) and non-filtering, and the parallel GroqImageValidator above
         # already handles per-image validation. Removing it keeps searches fast.
 
-        # Optional AI vision verification (Stage 3.65): strictly opt-in via
-        # AI_VERIFY_ON_SEARCH=true. Metadata only - it never filters, never
-        # affects ranking, and provider/cache fetching never depends on it.
+        # Optional AI vision verification (Stage 3.65 / 3.70): strictly opt-in via
+        # AI_VERIFY_ON_SEARCH=true. Disabled by default; when enabled, filters out
+        # AI-rejected non-product/wrong-product images and may recover genuine
+        # title-gap candidates without weakening deterministic identity guards.
         await self._apply_optional_ai_verification(ranked_results, query_info)
+        if os.getenv("AI_VERIFY_ON_SEARCH", "false").lower() == "true":
+            reject_min_conf = float(os.getenv("AI_REJECT_MIN_CONFIDENCE", "0.60"))
+            ranked_results = [
+                r for r in ranked_results
+                if not (
+                    r.ai_verified is False
+                    and (r.ai_confidence or 0.0) >= reject_min_conf
+                )
+            ]
+            if len(ranked_results) < limit:
+                max_rec = min(
+                    limit - len(ranked_results),
+                    max(0, int(os.getenv("AI_VERIFY_MAX_RECOVERY", "3"))),
+                )
+                seen_urls = {r.image_url for r in ranked_results}
+                recovered = await self._recover_with_ai_verification(
+                    deduped, seen_urls, query_info, max_rec
+                )
+                ranked_results = (ranked_results + recovered)[:limit]
 
         # Detailed terminal log: which provider each returned image came from.
         source_counts: dict = {}

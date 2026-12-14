@@ -909,11 +909,87 @@ def diagnose_candidates(
     }
 
 
+def is_recoverable_title_gap(item: dict, query_info: ProcessedQuery) -> bool:
+    """True only when a candidate failed due to insufficient title evidence
+    and has NO contradictory brand, size, product-form, or mockup evidence.
+    """
+    prod_name = normalize_text(item.get("product_name") or "")
+    raw_brand = item.get("brand") or ""
+    brand = normalize_text(raw_brand)
+    q_brand = normalize_text(query_info.brand or "")
+    query_norm = query_info.normalized_query
+
+    is_unbranded = (
+        bool(item.get("is_unbranded"))
+        or (item.get("source") in ("Wikimedia Commons", "Openverse"))
+        or not bool(raw_brand)
+    )
+    if query_info.unbranded_only and not is_unbranded and brand:
+        return False
+
+    if _has_mockup_evidence(prod_name):
+        return False
+    if _size_conflict(query_norm, prod_name):
+        return False
+
+    prod_tokens = set(tokenize(prod_name))
+    prod_evidence = set(prod_tokens)
+    for token in prod_tokens:
+        prod_evidence |= COMPOUND_WORD_PARTS.get(token, set())
+    prod_evidence = _without_sizes(prod_evidence)
+
+    query_tokens = set(tokenize(query_norm))
+    query_evidence = _without_sizes(_compound_expand(query_tokens))
+    if _form_conflict(query_evidence, prod_evidence):
+        return False
+    if not q_brand:
+        neg_terms = _negative_terms(query_evidence, query_norm)
+        if any(nt in prod_evidence for nt in neg_terms):
+            return False
+
+    if q_brand:
+        detected = _known_brands_in_text(prod_name) | _known_brands_in_text(raw_brand)
+        brand_matched = (
+            q_brand in brand
+            or q_brand in prod_name
+            or (brand and brand in q_brand)
+            or q_brand in detected
+        )
+        other_brands = detected - {q_brand}
+        if not brand_matched and (brand or other_brands):
+            return False
+
+    return True
+
+
+def ai_verdict_contradicts_query(ai_res, query_info: ProcessedQuery) -> bool:
+    """True when AI-detected brand or package size contradicts the query."""
+    q_brand = normalize_text(query_info.brand or "")
+    det_brand = normalize_text(getattr(ai_res, "detected_brand", None) or getattr(ai_res, "brand_match", None) or "")
+    if q_brand and det_brand:
+        # Compare canonical/normalized brand names
+        q_known = _known_brands_in_text(q_brand) | {q_brand}
+        d_known = _known_brands_in_text(det_brand) | {det_brand}
+        if not (q_known & d_known) and q_brand not in det_brand and det_brand not in q_brand:
+            return True
+
+    q_sizes = _extract_sizes(query_info.normalized_query)
+    det_size = getattr(ai_res, "detected_size", None) or ""
+    if q_sizes and det_size:
+        d_sizes = _extract_sizes(det_size)
+        if d_sizes and not (q_sizes & d_sizes):
+            return True
+
+    return False
+
+
 __all__ = [
     "MIN_RELEVANCE_THRESHOLD",
     "NEGATIVE_KEYWORDS",
+    "ai_verdict_contradicts_query",
     "calculate_relevance",
     "diagnose_candidates",
+    "is_recoverable_title_gap",
     "rank_and_filter_results",
     "tokenize",
 ]

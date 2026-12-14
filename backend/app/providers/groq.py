@@ -1,9 +1,16 @@
 import os
-import json
+import base64
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional
 import httpx
-from app.providers.ai_base import BaseAIVisionProvider, AIVerificationResult
+from app.providers.ai_base import (
+    BaseAIVisionProvider,
+    AIVerificationResult,
+    build_structured_vision_prompt,
+    download_image_bytes,
+    parse_structured_vision_response,
+)
+from app.providers.base import retry_after_seconds
 
 logger = logging.getLogger("store_image_finder.providers.groq")
 
@@ -12,6 +19,7 @@ class GroqVisionProvider(BaseAIVisionProvider):
     """Groq Vision API provider for image verification."""
 
     name = "Groq"
+    needs_downloaded_bytes = True
 
     def __init__(
         self,
@@ -34,17 +42,30 @@ class GroqVisionProvider(BaseAIVisionProvider):
         query: str,
         category: str,
         brand: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        mime_type: Optional[str] = None,
     ) -> AIVerificationResult:
-        """
-        Verify if an image matches the search query using Groq Vision.
-        """
+        """Verify if an image matches the search query using Groq Vision."""
         if not self.is_available:
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Groq API key not configured", infra_error=True,
+                reasoning="Groq API key not configured",
+                infra_error=True,
             )
 
+        if image_bytes is None:
+            image_bytes, mime_type, dl_err = await download_image_bytes(image_url)
+            if dl_err or not image_bytes:
+                return AIVerificationResult(
+                    is_relevant=False,
+                    confidence=0.0,
+                    reasoning=dl_err or "Image fetch failed",
+                    infra_error=True,
+                )
+
+        mime = mime_type if (mime_type and mime_type.startswith("image/")) else "image/jpeg"
+        b64 = base64.b64encode(image_bytes).decode("ascii")
         prompt = self._build_verification_prompt(query, category, brand)
 
         payload = {
@@ -54,11 +75,11 @@ class GroqVisionProvider(BaseAIVisionProvider):
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image_url}},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     ],
                 }
             ],
-            "max_tokens": 300,
+            "max_tokens": 350,
             "temperature": 0.1,
         }
 
@@ -75,12 +96,24 @@ class GroqVisionProvider(BaseAIVisionProvider):
                     headers=headers,
                 )
 
-                if response.status_code != 200:
-                    logger.warning(f"Groq API error: {response.status_code} - {response.text}")
+                if response.status_code == 429:
+                    ra = retry_after_seconds(response, default=60.0)
+                    logger.warning("Groq quota/rate limited (HTTP 429), cooldown %.0fs", ra)
                     return AIVerificationResult(
                         is_relevant=False,
                         confidence=0.0,
-                        reasoning=f"API error: {response.status_code}", infra_error=True,
+                        reasoning="Groq HTTP 429 rate limited",
+                        infra_error=True,
+                        retry_after=ra,
+                    )
+
+                if response.status_code != 200:
+                    logger.warning("Groq API error: HTTP %s", response.status_code)
+                    return AIVerificationResult(
+                        is_relevant=False,
+                        confidence=0.0,
+                        reasoning=f"API error: {response.status_code}",
+                        infra_error=True,
                     )
 
                 data = response.json()
@@ -93,14 +126,16 @@ class GroqVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Request timeout", infra_error=True,
+                reasoning="Request timeout",
+                infra_error=True,
             )
         except Exception as e:
-            logger.warning(f"Groq verification error: {e}")
+            logger.warning("Groq verification error: %s", type(e).__name__)
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning=f"Error: {str(e)}", infra_error=True,
+                reasoning=f"Error: {type(e).__name__}",
+                infra_error=True,
             )
 
     def _build_verification_prompt(
@@ -109,20 +144,7 @@ class GroqVisionProvider(BaseAIVisionProvider):
         category: str,
         brand: Optional[str] = None,
     ) -> str:
-        """Build the verification prompt for the vision model."""
-        brand_text = f" (brand: {brand})" if brand else ""
-        return f"""Analyze this image and determine if it shows a product matching: "{query}"{brand_text}
-Category: {category}
-
-Respond ONLY with a JSON object:
-{{
-    "is_relevant": true/false,
-    "confidence": 0.0-1.0,
-    "product_match": "product name if identified",
-    "brand_match": "brand name if identified", 
-    "category_match": "category if identified",
-    "reasoning": "brief explanation"
-}}"""
+        return build_structured_vision_prompt(query, category, brand)
 
     def _parse_response(
         self,
@@ -131,42 +153,4 @@ Respond ONLY with a JSON object:
         category: str,
         brand: Optional[str] = None,
     ) -> AIVerificationResult:
-        """Parse the model response into a verification result."""
-        try:
-            # Try to extract JSON from response
-            content = content.strip()
-            if content.startswith("```json"):
-                content = content[7:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-
-            data = json.loads(content)
-
-            return AIVerificationResult(
-                is_relevant=data.get("is_relevant", False),
-                confidence=float(data.get("confidence", 0.0)),
-                product_match=data.get("product_match"),
-                brand_match=data.get("brand_match"),
-                category_match=data.get("category_match"),
-                reasoning=data.get("reasoning", ""),
-                raw_response={"content": content},
-            )
-        except json.JSONDecodeError:
-            logger.warning(f"Failed to parse Groq response as JSON: {content[:200]}")
-            # Fallback: check for keywords
-            content_lower = content.lower()
-            is_relevant = any(kw in content_lower for kw in ["yes", "true", "match", "relevant"])
-            return AIVerificationResult(
-                is_relevant=is_relevant,
-                confidence=0.5 if is_relevant else 0.0,
-                reasoning="Parsed from unstructured response",
-                raw_response={"content": content},
-            )
-        except Exception as e:
-            logger.warning(f"Error parsing Groq response: {e}")
-            return AIVerificationResult(
-                is_relevant=False,
-                confidence=0.0,
-                reasoning=f"Parse error: {e}",
-            )
+        return parse_structured_vision_response(content)

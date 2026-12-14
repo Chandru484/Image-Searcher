@@ -1,10 +1,16 @@
 import os
-import json
 import base64
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional
 import httpx
-from app.providers.ai_base import BaseAIVisionProvider, AIVerificationResult
+from app.providers.ai_base import (
+    BaseAIVisionProvider,
+    AIVerificationResult,
+    build_structured_vision_prompt,
+    download_image_bytes,
+    parse_structured_vision_response,
+)
+from app.providers.base import retry_after_seconds
 
 logger = logging.getLogger("store_image_finder.providers.gemini")
 
@@ -13,6 +19,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
     """Google Gemini Vision API provider for image verification."""
 
     name = "Gemini"
+    needs_downloaded_bytes = True
 
     def __init__(
         self,
@@ -21,7 +28,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
         timeout: float = 30.0,
     ):
         api_key = api_key or os.getenv("GEMINI_API_KEY", "").strip()
-        model = model or os.getenv("GEMINI_VISION_MODEL", "gemini-1.5-flash")
+        model = model or os.getenv("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite")
         super().__init__(api_key=api_key, model=model, timeout=timeout)
         self.api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
 
@@ -35,43 +42,30 @@ class GeminiVisionProvider(BaseAIVisionProvider):
         query: str,
         category: str,
         brand: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        mime_type: Optional[str] = None,
     ) -> AIVerificationResult:
-        """
-        Verify if an image matches the search query using Gemini Vision.
-        """
+        """Verify if an image matches the search query using Gemini Vision."""
         if not self.is_available:
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Gemini API key not configured", infra_error=True,
+                reasoning="Gemini API key not configured",
+                infra_error=True,
             )
 
-        prompt = self._build_verification_prompt(query, category, brand)
-
-        # Gemini's file_data.file_uri only accepts Files-API uploads, not
-        # arbitrary image URLs. Download the image (bounded) and send it as
-        # inline base64 data instead.
-        try:
-            async with httpx.AsyncClient(timeout=min(self.timeout, 15.0)) as dl:
-                img_resp = await dl.get(image_url)
-                img_resp.raise_for_status()
-            image_bytes = img_resp.content
-            if len(image_bytes) > 6 * 1024 * 1024:
+        if image_bytes is None:
+            image_bytes, mime_type, dl_err = await download_image_bytes(image_url)
+            if dl_err or not image_bytes:
                 return AIVerificationResult(
                     is_relevant=False,
                     confidence=0.0,
-                    reasoning="Image too large for inline verification", infra_error=True,
+                    reasoning=dl_err or "Image fetch failed",
+                    infra_error=True,
                 )
-            mime = img_resp.headers.get("content-type", "image/jpeg").split(";")[0]
-            if not mime.startswith("image/"):
-                mime = "image/jpeg"
-        except Exception as e:
-            logger.warning(f"Gemini image fetch failed for {image_url}: {e}")
-            return AIVerificationResult(
-                is_relevant=False,
-                confidence=0.0,
-                reasoning=f"Image fetch failed: {str(e)[:80]}", infra_error=True,
-            )
+
+        mime = mime_type if (mime_type and mime_type.startswith("image/")) else "image/jpeg"
+        prompt = self._build_verification_prompt(query, category, brand)
 
         payload = {
             "contents": [
@@ -88,16 +82,15 @@ class GeminiVisionProvider(BaseAIVisionProvider):
                 }
             ],
             "generationConfig": {
-                "maxOutputTokens": 300,
+                "maxOutputTokens": 350,
                 "temperature": 0.1,
             },
         }
 
         headers = {
             "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
         }
-
-        params = {"key": self.api_key}
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -105,15 +98,26 @@ class GeminiVisionProvider(BaseAIVisionProvider):
                     self.api_url,
                     json=payload,
                     headers=headers,
-                    params=params,
                 )
 
-                if response.status_code != 200:
-                    logger.warning(f"Gemini API error: {response.status_code} - {response.text}")
+                if response.status_code == 429:
+                    ra = retry_after_seconds(response, default=60.0)
+                    logger.warning("Gemini quota/rate limited (HTTP 429), cooldown %.0fs", ra)
                     return AIVerificationResult(
                         is_relevant=False,
                         confidence=0.0,
-                        reasoning=f"API error: {response.status_code}", infra_error=True,
+                        reasoning="Gemini HTTP 429 rate limited",
+                        infra_error=True,
+                        retry_after=ra,
+                    )
+
+                if response.status_code != 200:
+                    logger.warning("Gemini API error: HTTP %s", response.status_code)
+                    return AIVerificationResult(
+                        is_relevant=False,
+                        confidence=0.0,
+                        reasoning=f"API error: {response.status_code}",
+                        infra_error=True,
                     )
 
                 data = response.json()
@@ -131,14 +135,16 @@ class GeminiVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Request timeout", infra_error=True,
+                reasoning="Request timeout",
+                infra_error=True,
             )
         except Exception as e:
-            logger.warning(f"Gemini verification error: {e}")
+            logger.warning("Gemini verification error: %s", type(e).__name__)
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning=f"Error: {str(e)}", infra_error=True,
+                reasoning=f"Error: {type(e).__name__}",
+                infra_error=True,
             )
 
     def _build_verification_prompt(
@@ -147,20 +153,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
         category: str,
         brand: Optional[str] = None,
     ) -> str:
-        """Build the verification prompt for the vision model."""
-        brand_text = f" (brand: {brand})" if brand else ""
-        return f"""Analyze this image and determine if it shows a product matching: "{query}"{brand_text}
-Category: {category}
-
-Respond ONLY with a JSON object:
-{{
-    "is_relevant": true/false,
-    "confidence": 0.0-1.0,
-    "product_match": "product name if identified",
-    "brand_match": "brand name if identified", 
-    "category_match": "category if identified",
-    "reasoning": "brief explanation"
-}}"""
+        return build_structured_vision_prompt(query, category, brand)
 
     def _parse_response(
         self,
@@ -169,40 +162,4 @@ Respond ONLY with a JSON object:
         category: str,
         brand: Optional[str] = None,
     ) -> AIVerificationResult:
-        """Parse the model response into a verification result."""
-        try:
-            content = content.strip()
-            if content.startswith("```json"):
-                content = content[7:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-
-            data = json.loads(content)
-
-            return AIVerificationResult(
-                is_relevant=data.get("is_relevant", False),
-                confidence=float(data.get("confidence", 0.0)),
-                product_match=data.get("product_match"),
-                brand_match=data.get("brand_match"),
-                category_match=data.get("category_match"),
-                reasoning=data.get("reasoning", ""),
-                raw_response={"content": content},
-            )
-        except json.JSONDecodeError:
-            logger.warning(f"Failed to parse Gemini response as JSON: {content[:200]}")
-            content_lower = content.lower()
-            is_relevant = any(kw in content_lower for kw in ["yes", "true", "match", "relevant"])
-            return AIVerificationResult(
-                is_relevant=is_relevant,
-                confidence=0.5 if is_relevant else 0.0,
-                reasoning="Parsed from unstructured response",
-                raw_response={"content": content},
-            )
-        except Exception as e:
-            logger.warning(f"Error parsing Gemini response: {e}")
-            return AIVerificationResult(
-                is_relevant=False,
-                confidence=0.0,
-                reasoning=f"Parse error: {e}",
-            )
+        return parse_structured_vision_response(content)
