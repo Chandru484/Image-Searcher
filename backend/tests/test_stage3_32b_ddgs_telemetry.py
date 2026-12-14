@@ -33,7 +33,7 @@ class FakeDDGS:
     def __exit__(self, *a):
         return False
 
-    def images(self, query, max_results=10):
+    def images(self, query, max_results=10, **kwargs):
         if self.sleep_s:
             time.sleep(self.sleep_s)
         if self.exc is not None:

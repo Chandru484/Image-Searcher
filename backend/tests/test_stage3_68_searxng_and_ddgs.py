@@ -120,7 +120,7 @@ def test_ddgs_rate_limit_raises_provider_rate_limit_error(monkeypatch):
         def __exit__(self, *args):
             return False
 
-        def images(self, query, max_results=10):
+        def images(self, query, max_results=10, **kwargs):
             raise RatelimitException("202 Ratelimit")
 
     monkeypatch.setattr(ddgs_mod, "DDGS", FakeRateLimitedDDGS)

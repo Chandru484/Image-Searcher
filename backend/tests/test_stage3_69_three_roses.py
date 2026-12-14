@@ -158,7 +158,7 @@ def test_ddgs_preserves_brand_past_60_chars(monkeypatch):
         def __exit__(self, *args):
             return False
 
-        def images(self, query, max_results=10):
+        def images(self, query, max_results=10, **kwargs):
             return [{"title": long_title, "image": "https://img.example.com/3r.jpg", "url": "https://shop.example.com/3r"}]
 
     monkeypatch.setattr(ddgs_mod, "DDGS", FakeDDGS)

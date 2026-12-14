@@ -40,6 +40,9 @@ class DDGSImageProvider(BaseImageProvider):
         super().__init__(user_agent=user_agent, timeout=timeout)
         self._last_call_time: float = 0
         self._min_interval = float(os.getenv("DDGS_MIN_INTERVAL", "1.5"))
+        # DDG image SERPs are egress-IP personalized; the region param ('l')
+        # is a cheap ops lever for regional tuning (default unchanged).
+        self._region = os.getenv("DDGS_REGION", "us-en").strip() or "us-en"
 
     def supports_category(self, category: str, is_fresh_produce: bool = False) -> bool:
         """DDGS supports every category and product type."""
@@ -236,7 +239,9 @@ class DDGSImageProvider(BaseImageProvider):
         seen_urls = set()
 
         with DDGS(timeout=10) as ddgs:
-            for item in ddgs.images(search_query, max_results=max_results):
+            for item in ddgs.images(
+                search_query, max_results=max_results, region=self._region
+            ):
                 img_url = item.get("image") or item.get("thumbnail")
                 if not img_url or img_url in seen_urls:
                     continue

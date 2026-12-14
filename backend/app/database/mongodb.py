@@ -357,6 +357,40 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
     norm_q = search_data.get("normalized_query", "").strip().lower()
     unbranded = bool(search_data.get("unbranded_only", False))
 
+    # Stage 3.72: never let a provider-inferior live result displace verified
+    # DDGS images already cached for this query. Render's DDGS SERP differs
+    # by egress IP, so a live search there can legitimately return only
+    # fact-provider images; overwriting a DDGS-containing doc would destroy
+    # good results for every environment sharing this cache. Merge instead:
+    # existing DDGS images first, then new non-DDGS images, dedup by URL.
+    try:
+        existing = coll.find_one(
+            {"normalized_query": norm_q, "unbranded_only": unbranded}
+        )
+    except Exception:
+        existing = None
+    if existing and existing.get("images"):
+        existing_ddgs = [
+            i for i in existing["images"]
+            if isinstance(i, dict)
+            and i.get("source") == "DDGS Images"
+            and i.get("image_url")
+        ]
+        new_has_ddgs = any(i.get("source") == "DDGS Images" for i in cleaned_images)
+        if existing_ddgs and not new_has_ddgs:
+            seen = {i["image_url"] for i in existing_ddgs}
+            merged = list(existing_ddgs)
+            for img in cleaned_images:
+                url = img.get("image_url")
+                if url and url not in seen and len(merged) < 5:
+                    merged.append(img)
+                    seen.add(url)
+            cleaned_images = merged[:5]
+            logger.info(
+                "Preserved %d cached DDGS image(s) over provider-inferior "
+                "live result for %s", len(existing_ddgs), norm_q,
+            )
+
     raw_doc = {
         "query": search_data.get("query"),
         "normalized_query": norm_q,
