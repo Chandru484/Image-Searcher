@@ -16,6 +16,11 @@ class AIVerificationResult:
     category_match: Optional[str] = None
     reasoning: str = ""
     raw_response: Optional[Dict[str, Any]] = None
+    # True when the provider itself failed (HTTP error, timeout, fetch
+    # failure, missing key) rather than producing a real assessment.
+    # The manager uses this to fall through to the next provider instead
+    # of treating an infrastructure failure as a negative verdict.
+    infra_error: bool = False
 
 
 class BaseAIVisionProvider(ABC):
@@ -136,9 +141,11 @@ class AIProviderManager:
             try:
                 logger.debug(f"Verifying image with {provider.name}")
                 result = await provider.verify_image(image_url, query, category, brand)
-                if result is not None:
+                if result is not None and not getattr(result, "infra_error", False):
                     logger.debug(f"{provider.name} verification: relevant={result.is_relevant}, confidence={result.confidence:.2f}")
                     return result
+                if result is not None:
+                    logger.debug(f"{provider.name} infra failure, trying next provider")
             except Exception as e:
                 logger.warning(f"{provider.name} verification failed: {e}")
                 continue

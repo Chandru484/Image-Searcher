@@ -43,7 +43,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Gemini API key not configured",
+                reasoning="Gemini API key not configured", infra_error=True,
             )
 
         prompt = self._build_verification_prompt(query, category, brand)
@@ -60,7 +60,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
                 return AIVerificationResult(
                     is_relevant=False,
                     confidence=0.0,
-                    reasoning="Image too large for inline verification",
+                    reasoning="Image too large for inline verification", infra_error=True,
                 )
             mime = img_resp.headers.get("content-type", "image/jpeg").split(";")[0]
             if not mime.startswith("image/"):
@@ -70,7 +70,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning=f"Image fetch failed: {str(e)[:80]}",
+                reasoning=f"Image fetch failed: {str(e)[:80]}", infra_error=True,
             )
 
         payload = {
@@ -113,7 +113,7 @@ class GeminiVisionProvider(BaseAIVisionProvider):
                     return AIVerificationResult(
                         is_relevant=False,
                         confidence=0.0,
-                        reasoning=f"API error: {response.status_code}",
+                        reasoning=f"API error: {response.status_code}", infra_error=True,
                     )
 
                 data = response.json()
@@ -131,14 +131,14 @@ class GeminiVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Request timeout",
+                reasoning="Request timeout", infra_error=True,
             )
         except Exception as e:
             logger.warning(f"Gemini verification error: {e}")
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning=f"Error: {str(e)}",
+                reasoning=f"Error: {str(e)}", infra_error=True,
             )
 
     def _build_verification_prompt(

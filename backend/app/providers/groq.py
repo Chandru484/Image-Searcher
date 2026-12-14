@@ -42,7 +42,7 @@ class GroqVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Groq API key not configured",
+                reasoning="Groq API key not configured", infra_error=True,
             )
 
         prompt = self._build_verification_prompt(query, category, brand)
@@ -80,7 +80,7 @@ class GroqVisionProvider(BaseAIVisionProvider):
                     return AIVerificationResult(
                         is_relevant=False,
                         confidence=0.0,
-                        reasoning=f"API error: {response.status_code}",
+                        reasoning=f"API error: {response.status_code}", infra_error=True,
                     )
 
                 data = response.json()
@@ -93,14 +93,14 @@ class GroqVisionProvider(BaseAIVisionProvider):
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning="Request timeout",
+                reasoning="Request timeout", infra_error=True,
             )
         except Exception as e:
             logger.warning(f"Groq verification error: {e}")
             return AIVerificationResult(
                 is_relevant=False,
                 confidence=0.0,
-                reasoning=f"Error: {str(e)}",
+                reasoning=f"Error: {str(e)}", infra_error=True,
             )
 
     def _build_verification_prompt(
