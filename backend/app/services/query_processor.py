@@ -77,6 +77,10 @@ KNOWN_BRANDS: Dict[str, Tuple[str, str]] = {
     "thums up": ("Thums Up", CATEGORY_BEVERAGES_SNACKS),
     "maggi": ("Maggi", CATEGORY_BEVERAGES_SNACKS),
     "britannia": ("Britannia", CATEGORY_BEVERAGES_SNACKS),
+    # Britannia's NutriChoice biscuit line is commonly searched as one word.
+    "nutrichoice": ("Britannia", CATEGORY_BEVERAGES_SNACKS),
+    "nutri choice": ("Britannia", CATEGORY_BEVERAGES_SNACKS),
+    "nutri-choice": ("Britannia", CATEGORY_BEVERAGES_SNACKS),
     "sunfeast": ("Sunfeast", CATEGORY_BEVERAGES_SNACKS),
     "haldiram": ("Haldiram's", CATEGORY_BEVERAGES_SNACKS),
     "haldirams": ("Haldiram's", CATEGORY_BEVERAGES_SNACKS),
@@ -201,6 +205,10 @@ KNOWN_BRANDS: Dict[str, Tuple[str, str]] = {
 AMBIGUOUS_BRAND_KEYS = {
     "hit", "wheel", "vim", "rin", "comfort", "naga", "anil", "leo",
     "slice", "perk", "munch", "boost",
+    # "Pears" is both the soap brand and the common fruit. It binds only when
+    # the query carries category-consistent product evidence ("pears soap",
+    # "pears blue soap"); a bare "pears" stays a generic produce query.
+    "pears",
 }
 
 COMMON_TERM_SPLITS: Dict[str, str] = {
@@ -251,7 +259,10 @@ CATEGORY_KEYWORDS: Dict[str, List[str]] = {
         "garlic", "ginger", "capsicum", "chilli", "chili", "coriander", "mint", "fruit",
         "fruits", "vegetable", "vegetables", "produce", "beetroot", "radish", "pea", "peas",
         "drumstick", "shallots", "small onion", "plantain", "curry leaves", "brinjal", "okra",
-        "bottle gourd", "ridge gourd", "snake gourd", "bitter gourd"
+        "bottle gourd", "ridge gourd", "snake gourd", "bitter gourd",
+        # "pear"/"pears" are also the Pears soap brand; brand binding for soap
+        # queries is handled by the ambiguous-brand gate, not this list.
+        "pear", "pears"
     ],
     CATEGORY_BABY_CARE: [
         "diaper", "diapers", "nappy", "nappies", "baby wipe", "baby wipes", "wipes",

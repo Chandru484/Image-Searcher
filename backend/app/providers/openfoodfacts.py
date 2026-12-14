@@ -15,7 +15,7 @@ INDIAN_BRANDS = {
     "gold winner", "vvd", "anil", "manna", "lion", "grb", "udhaya krishna",
     "udhaiyam", "naga", "arokya", "hatsun", "bovonto", "kalimark", "sabena",
     "chandrika", "meera", "gokul santol", "cuticura", "milky mist",
-    "dabur hommade", "tata sampann", "parachute",
+    "dabur hommade", "tata sampann", "parachute", "britannia",
 }
 
 

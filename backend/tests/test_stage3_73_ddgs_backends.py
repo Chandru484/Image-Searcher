@@ -50,6 +50,8 @@ def provider(monkeypatch):
     monkeypatch.setattr(ddgs_mod, "DDGS", FakeDDGS)
     monkeypatch.setenv("DDGS_BACKENDS", "auto,bing,duckduckgo")
     monkeypatch.setenv("DDGS_REGION", "us-en")
+    # Stage 3.74: isolate backend-fallback behavior from query variants.
+    monkeypatch.setenv("DDGS_MAX_QUERY_VARIANTS", "1")
     return DDGSImageProvider(timeout=15.0)
 
 
@@ -79,6 +81,7 @@ def test_results_dedup_across_backends(monkeypatch):
     FakeDDGS.plan = {}
     monkeypatch.setenv("DDGS_BACKENDS", "bing,duckduckgo")
     monkeypatch.setenv("DDGS_REGION", "us-en")
+    monkeypatch.setenv("DDGS_MAX_QUERY_VARIANTS", "1")
     p = DDGSImageProvider(timeout=15.0)
     res = _run(p.search(None, "amul butter 100g", _qi(), limit=5))
     assert len(res) == 1
@@ -94,6 +97,7 @@ def test_ddgs_timeout_env_used(provider, monkeypatch):
 
     monkeypatch.setattr(ddgs_mod, "DDGS", SpyDDGS)
     monkeypatch.setenv("DDGS_TIMEOUT", "7")
+    monkeypatch.setenv("DDGS_MAX_QUERY_VARIANTS", "1")
     p = DDGSImageProvider(timeout=15.0)
     _run(p.search(None, "amul butter 100g", _qi(), limit=5))
     assert seen["timeout"] == 7
