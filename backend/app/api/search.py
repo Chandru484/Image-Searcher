@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Optional, List
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -41,6 +42,43 @@ def _cache_check_limit() -> int:
         return max(0, int(os.getenv("CACHE_IMAGE_CHECK_LIMIT", "0")))
     except (TypeError, ValueError):
         return 0
+
+
+def _cache_needs_provider_refresh(cached_doc: dict) -> bool:
+    """Stage 3.71: a cached doc with zero DDGS Images results may be stale —
+    e.g. written while DDGS was failing — and would suppress live DDGS
+    discovery forever. Refresh once per CACHE_PROVIDER_MIX_TTL_SECONDS when
+    the primary provider is enabled but absent from the stored mix.
+    Docs that already contain DDGS results, or were provider-checked
+    recently, are served from cache as before."""
+    try:
+        from app.providers.ddgs import DDGS_AVAILABLE
+    except Exception:
+        return False
+    if not DDGS_AVAILABLE:
+        return False
+    sources = {
+        (img.get("source") or "") for img in (cached_doc.get("images") or [])
+        if isinstance(img, dict)
+    }
+    if "DDGS Images" in sources:
+        return False
+    checked = cached_doc.get("provider_mix_checked_at")
+    if checked is None:
+        return True
+    try:
+        if isinstance(checked, str):
+            checked = datetime.fromisoformat(checked.replace("Z", "+00:00"))
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - checked).total_seconds()
+    except Exception:
+        return True
+    try:
+        ttl = float(os.getenv("CACHE_PROVIDER_MIX_TTL_SECONDS", "21600"))
+    except (TypeError, ValueError):
+        ttl = 21600.0
+    return age > ttl
 
 
 async def _drop_dead_images(
@@ -123,7 +161,27 @@ async def search_product_images(
             unbranded_only=unbranded_bool,
             category=query_info.category if explicit_category else None,
         )
-        if cached_doc and cached_doc.get("images"):
+        serve_cached = bool(cached_doc and cached_doc.get("images"))
+        if serve_cached and _cache_needs_provider_refresh(cached_doc):
+            # Stage 3.71: doc has zero DDGS Images results and hasn't been
+            # provider-checked recently — likely written while DDGS was
+            # failing. Bypass once per TTL so live DDGS discovery can
+            # repopulate the cache instead of serving fact-only results.
+            logger.info(
+                "[MongoDB Cache STALE-MIX] %s has no DDGS Images results; "
+                "running live search to refresh provider mix",
+                clean_q,
+            )
+            log_search_event(
+                "cache",
+                query=clean_q,
+                status="provider_mix_refresh",
+                category=query_info.category,
+                limit=limit_int,
+            )
+            serve_cached = False
+
+        if serve_cached:
             # Apply the relevance contract and the requested limit to cached data.
             cached_images = filter_cached_images(
                 cached_doc.get("images", []), limit=limit_int, query_info=query_info
@@ -252,7 +310,11 @@ async def search_batch_products(payload: BatchSearchRequest, _rl=Depends(_public
         # Check cache
         if is_mongo_connected():
             cached_doc = find_cached_search(clean_q, norm_q, unbranded_only=payload.unbranded)
-            if cached_doc and cached_doc.get("images"):
+            serve_cached = bool(cached_doc and cached_doc.get("images"))
+            if serve_cached and _cache_needs_provider_refresh(cached_doc):
+                logger.info("[MongoDB Cache STALE-MIX] batch %s lacks DDGS results; live search", clean_q)
+                serve_cached = False
+            if serve_cached:
                 cached_images = filter_cached_images(
                     cached_doc.get("images", []),
                     limit=payload.limit_per_query,

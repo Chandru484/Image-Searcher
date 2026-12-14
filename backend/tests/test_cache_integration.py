@@ -187,6 +187,11 @@ async def test_cached_facts_only_doc_keeps_all_results(monkeypatch):
         ),
     ], query="Aavin Milk")
     doc["category"] = "Packaged Groceries"
+    # Stage 3.71: a fact-only doc is only served when the provider mix was
+    # checked recently — this simulates the steady state after a refresh
+    # confirmed DDGS genuinely has nothing acceptable for the query.
+    from datetime import datetime, timezone
+    doc["provider_mix_checked_at"] = datetime.now(timezone.utc)
     _patch_mongo(monkeypatch, doc)
 
     response = await search_api.search_product_images(

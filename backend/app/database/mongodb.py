@@ -369,6 +369,10 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
         "total_results": len(cleaned_images),
         "images": cleaned_images,
         "updated_at": datetime.now(timezone.utc),
+        # Stage 3.71: records when the provider mix was last checked live, so
+        # cache entries that lack the primary DDGS provider can be refreshed
+        # once per TTL instead of serving fact-provider-only results forever.
+        "provider_mix_checked_at": datetime.now(timezone.utc),
     }
     doc = clean_mongo_doc(raw_doc)
 
