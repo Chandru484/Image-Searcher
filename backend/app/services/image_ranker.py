@@ -126,7 +126,7 @@ def _without_sizes(tokens) -> Set[str]:
 # evidence on their own.
 MOCKUP_TITLE_TOKENS = {
     "mockup", "mockups", "template", "templates", "psd", "wireframe",
-    "clipart",
+    "clipart", "logo",
 }
 MOCKUP_TITLE_PHRASES = {
     "packaging design", "design template", "ad template", "label design",
@@ -667,7 +667,7 @@ def calculate_relevance(
     # Blank packaging mockups, design templates and stock illustrations
     # carry product words but are not photographs of the product: they
     # never claim exact identity.
-    if match_type == "exact_product" and _has_mockup_evidence(prod_name):
+    if match_type in ("exact_product", "same_brand") and _has_mockup_evidence(prod_name):
         score = min(score, MOCKUP_MATCH_SCORE)
         match_type = "generic_keyword"
 

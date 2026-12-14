@@ -151,6 +151,12 @@ KNOWN_BRANDS: Dict[str, Tuple[str, str]] = {
     "avt": ("AVT", CATEGORY_BEVERAGES_SNACKS),
     "chakra gold": ("Chakra Gold", CATEGORY_BEVERAGES_SNACKS),
     "3 roses": ("3 Roses", CATEGORY_BEVERAGES_SNACKS),
+    "3roses": ("3 Roses", CATEGORY_BEVERAGES_SNACKS),
+    "3-roses": ("3 Roses", CATEGORY_BEVERAGES_SNACKS),
+    # NOTE: "three roses" is deliberately NOT a brand key — it is also an
+    # ordinary floral phrase, so titles like "Three Roses Bouquet" must not
+    # gain brand evidence. Query-side spelling is still normalized via
+    # COMMON_TERM_SPLITS.
     "vvd gold": ("VVD", CATEGORY_PACKAGED_GROCERIES),
     "vvd": ("VVD", CATEGORY_PACKAGED_GROCERIES),
     "anil": ("Anil", CATEGORY_PACKAGED_GROCERIES),
@@ -200,6 +206,9 @@ AMBIGUOUS_BRAND_KEYS = {
 COMMON_TERM_SPLITS: Dict[str, str] = {
     "milkbikis": "milk bikis",
     "milk-bikis": "milk bikis",
+    "3roses": "3 roses",
+    "3-roses": "3 roses",
+    "three roses": "3 roses",
     "closeup": "close up",
     "close-up": "close up",
     "goodday": "good day",

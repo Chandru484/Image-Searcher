@@ -315,7 +315,10 @@ class ImageSearchService:
             "search_response",
             query=query,
             language=query_info.detected_language,
+            status="ok" if ranked_results else "zero_results",
             results=len(ranked_results),
+            final_count=len(ranked_results),
+            raw_candidate_count=len(aggregated_raw),
             limit=limit,
         )
 
