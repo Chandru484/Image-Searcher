@@ -2,6 +2,7 @@ import re
 from typing import List, Optional, Set, Tuple
 from app.schemas.image_schema import ImageResult
 from app.services.image_assessment import assess_result
+from app.services.fact_identity import FACT_PROVIDERS, fact_demote_photos_enabled
 from app.services.query_processor import KNOWN_BRANDS, ProcessedQuery, normalize_text
 from app.thresholds import MIN_RELEVANCE_THRESHOLD, is_relevant_score
 
@@ -227,6 +228,39 @@ AMBIGUOUS_BRAND_MAX_GAP = 3
 def _is_ambiguous_brand(q_brand: str) -> bool:
     squashed = q_brand.replace(" ", "").replace("-", "")
     return squashed in {t.replace(" ", "").replace("-", "") for t in AMBIGUOUS_BRAND_TERMS}
+
+
+def _contradictory_url_brands(result: dict, q_brand: str) -> Set[str]:
+    """Known brands found in the image/page URLs that contradict the query
+    brand. A matching title must never override contradictory URL evidence:
+    a "Lifebuoy"-titled image served from a Medimix product page is not a
+    Lifebuoy product. Only canonical brand names different from the queried
+    brand are returned; the queried brand itself in a URL is consistent
+    evidence, not a contradiction.
+    """
+    if not q_brand:
+        return set()
+    q_canonical = normalize_text(q_brand)
+    texts = [
+        result.get("source_url") or "",
+        result.get("image_url") or "",
+        result.get("thumbnail_url") or "",
+    ]
+    found: Set[str] = set()
+    for raw in texts:
+        norm = normalize_text(raw)
+        if not norm:
+            continue
+        for key, (canonical, _cat) in KNOWN_BRANDS.items():
+            # Common-word and very short brand keys ("hit", "vim", "mtr")
+            # are too ambiguous to act as URL contradiction evidence; a
+            # "vim.org" link must not veto an unrelated branded query.
+            if key in AMBIGUOUS_BRAND_KEYS or len(key.replace(" ", "").replace("-", "")) < 4:
+                continue
+            pattern = r"(?<!\w)" + re.escape(key) + r"(?!\w)"
+            if re.search(pattern, norm) and normalize_text(canonical) != q_canonical:
+                found.add(canonical)
+    return found
 
 
 def _brand_spans(q_brand: str, prod_tokens: List[str]) -> List[Tuple[int, int]]:
@@ -562,6 +596,11 @@ def calculate_relevance(
     ):
         return 0.10, "generic_keyword"
 
+    # Contradictory brand evidence in the image or source-page URL vetoes a
+    # branded match even when the title itself names the queried brand.
+    if q_brand and _contradictory_url_brands(result, q_brand):
+        return COMPETING_BRAND_SCORE, "generic_keyword"
+
     # Negative product-form and fresh/processed form checks. These apply to all
     # queries, but a form word the user asked for is never a negative.
     has_negative = False
@@ -766,10 +805,13 @@ def rank_and_filter_results(
         scored_items.append(scored_item)
 
     # Accepted DDGS images lead the final list; other providers fill the
-    # remaining slots. Within each group, relevance still decides the order.
+    # remaining slots. When FACT_DEMOTE_PHOTOS_ENABLED=true, crowdsourced fact
+    # provider photos sort behind retailer/web photos of equal relevance.
+    demote_facts = fact_demote_photos_enabled()
     scored_items.sort(
         key=lambda x: (
             1 if (x.source or "") == "DDGS Images" else 0,
+            0 if (demote_facts and (x.source or "") in FACT_PROVIDERS) else 1,
             x.relevance,
             1 if x.match_type == "exact_product" else (0.8 if x.match_type == "same_brand" else 0.5),
             1 if x.is_unbranded and not query_info.brand else 0,

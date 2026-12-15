@@ -19,6 +19,7 @@ from app.services.image_ranker import (
     rank_and_filter_results,
 )
 from app.services.image_assessment import assess_result
+from app.services.image_quality import apply_secondary_quality_ranking
 from app.services.ai_cache_verifier import verification_identity
 from app.services.image_search_manager import ImageSearchManager
 from app.providers.base import BaseImageProvider
@@ -415,6 +416,10 @@ class ImageSearchService:
                     deduped, seen_urls, query_info, max_rec
                 )
                 ranked_results = (ranked_results + recovered)[:limit]
+
+        # Stage 3.75: optional Pillow secondary quality scorer & pHash dedupe
+        # (feature-flagged, default OFF via QUALITY_SCORER_ENABLED=false).
+        ranked_results = await apply_secondary_quality_ranking(ranked_results)
 
         # Detailed terminal log: which provider each returned image came from.
         source_counts: dict = {}

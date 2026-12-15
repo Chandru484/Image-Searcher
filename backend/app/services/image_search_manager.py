@@ -13,6 +13,7 @@ from app.providers.openbeautyfacts import OpenBeautyFactsProvider
 from app.providers.openproductsfacts import OpenProductsFactsProvider
 from app.providers.openverse import OpenverseProvider
 from app.providers.ddgs import DDGSImageProvider
+from app.providers.brand_site import BrandSiteImageProvider, brand_site_configured
 from app.providers.searxng import SearXNGImageProvider, searxng_configured
 from app.providers.tavily import TavilyImageProvider
 from app.providers.serper import SerperImageProvider, serper_configured
@@ -162,6 +163,17 @@ class ImageSearchManager:
                     name="SearXNG Images",
                     provider=SearXNGImageProvider(),
                     timeout=float(os.getenv("SEARXNG_TIMEOUT_SECONDS", "15")),
+                    enabled=True,
+                    priority=5,
+                )
+            )
+
+        if brand_site_configured():
+            configs.append(
+                ProviderConfig(
+                    name="Brand Site",
+                    provider=BrandSiteImageProvider(),
+                    timeout=float(os.getenv("BRAND_SITE_TIMEOUT_SECONDS", "10")),
                     enabled=True,
                     priority=5,
                 )
@@ -411,7 +423,17 @@ class ImageSearchManager:
                     relevant_count,
                 )
 
-            # Optional Phase 3b: self-hosted SearXNG supplemental search (only if enabled).
+            # Optional Phase 3b: self-hosted SearXNG / Brand Site supplemental search (only if enabled).
+            if brand_site_configured():
+                relevant_count = self._relevant_count(aggregated, query_info)
+                if relevant_count < target and not deadline_reached():
+                    bs_configs = [p for p in self.providers if p.name == "Brand Site" and p.enabled]
+                    if bs_configs:
+                        bs_results = await self._search_batch(
+                            configs=bs_configs, client=client, query=query, query_info=query_info, limit=limit * 2
+                        )
+                        self._record_batch(bs_results, aggregated, collected)
+
             if searxng_configured():
                 relevant_count = self._relevant_count(aggregated, query_info)
                 if relevant_count < target and not deadline_reached():

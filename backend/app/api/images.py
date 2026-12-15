@@ -1,13 +1,21 @@
 import asyncio
+import hashlib
+import io
 import logging
+import os
+from pathlib import Path
+from typing import Optional
 from urllib.parse import urlparse, urljoin
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
+from PIL import Image
 
+from app.database.mongodb import is_mongo_connected, save_search_response_to_mongo
 from app.services.image_validator import is_valid_url_syntax, is_allowed_domain
-from app.services.rate_limiter import ip_rate_limit
+from app.services.query_processor import process_query
+from app.services.rate_limiter import authenticated_rate_limit, ip_rate_limit
 
 _proxy_ip_rl = ip_rate_limit("proxy")
 
@@ -101,3 +109,102 @@ async def proxy_image(
             "Access-Control-Allow-Origin": "*",
         },
     )
+
+
+MAX_CURATED_UPLOAD_BYTES = 5 * 1024 * 1024
+CURATED_STORAGE_DIR = Path(__file__).resolve().parents[2] / "storage" / "selected_images"
+
+
+def _maybe_remove_background(image_bytes: bytes) -> bytes:
+    """Optionally remove background with rembg if installed (optional dependency)."""
+    try:
+        from rembg import remove  # type: ignore
+        return remove(image_bytes)
+    except ImportError:
+        logger.info("rembg not installed; storing curated upload without background removal")
+        return image_bytes
+
+
+@router.post("/curated")
+async def upload_curated_product_image(
+    file: UploadFile = File(...),
+    product_name: str = Form(..., min_length=1, max_length=120),
+    brand: Optional[str] = Form(None),
+    category: Optional[str] = Form(None),
+    remove_background: bool = Form(False),
+    _auth=Depends(authenticated_rate_limit("search:write")),
+):
+    """Store a verified, store-uploaded curated product photo.
+
+    Curated images get highest cache priority and are never overwritten by
+    automatic search results. Optional rembg background removal is supported
+    when rembg is installed.
+    """
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(raw) > MAX_CURATED_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds 5 MB limit")
+
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.verify()
+        im = Image.open(io.BytesIO(raw)).convert("RGBA" if remove_background else "RGB")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid image file")
+
+    out_bytes = raw
+    ext = ".png"
+    if remove_background:
+        out_bytes = _maybe_remove_background(raw)
+    else:
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        out_bytes = buf.getvalue()
+
+    CURATED_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(out_bytes).hexdigest()[:16]
+    filename = f"curated_{digest}{ext}"
+    target = CURATED_STORAGE_DIR / filename
+    target.write_bytes(out_bytes)
+
+    qi = process_query(product_name.strip(), requested_category=category or "all")
+    final_brand = (brand or "").strip() or qi.brand
+    final_cat = (category or "").strip() or qi.category
+    static_url = f"/static/images/{filename}"
+
+    curated_item = {
+        "product_name": product_name.strip(),
+        "brand": final_brand,
+        "category": final_cat,
+        "image_url": static_url,
+        "thumbnail_url": static_url,
+        "source": "Curated Upload",
+        "license": "Store Curated Upload",
+        "creator": "Store Admin",
+        "match_type": "exact_product",
+        "relevance": 1.0,
+        "is_unbranded": False,
+        "is_curated": True,
+    }
+
+    cached = False
+    if is_mongo_connected():
+        cached = save_search_response_to_mongo({
+            "query": product_name.strip(),
+            "normalized_query": qi.normalized_query,
+            "original_query": product_name.strip(),
+            "translated_query": qi.translated_query,
+            "brand": final_brand,
+            "category": final_cat,
+            "detected_language": qi.detected_language,
+            "unbranded_only": False,
+            "is_curated": True,
+            "images": [curated_item],
+        })
+
+    return {
+        "status": "stored",
+        "cached_in_mongo": cached,
+        "image": curated_item,
+    }

@@ -1,0 +1,53 @@
+{
+  "brands": {
+    "britannia": {
+      "canonical_brand": "Britannia",
+      "domains": ["www.britannia.co.in", "britannia.co.in"],
+      "seed_urls": [
+        "https://www.britannia.co.in/products/biscuits",
+        "https://www.britannia.co.in/products/biscuits/good-day",
+        "https://www.britannia.co.in/products/biscuits/nutrichoice"
+      ]
+    },
+    "hul": {
+      "canonical_brand": "HUL",
+      "aliases": ["surf excel", "pears", "rin", "wheel", "vim", "comfort", "dove", "lifebuoy", "brooke bond", "3 roses"],
+      "domains": ["www.hul.co.in", "hul.co.in"],
+      "seed_urls": [
+        "https://www.hul.co.in/brands/home-care/",
+        "https://www.hul.co.in/brands/beauty-wellbeing/"
+      ]
+    },
+    "itc": {
+      "canonical_brand": "ITC",
+      "aliases": ["aashirvaad", "sunfeast", "yippee", "bingoo"],
+      "domains": ["www.itcstore.in", "www.itcportal.com"],
+      "seed_urls": [
+        "https://www.itcstore.in/"
+      ]
+    },
+    "aachi": {
+      "canonical_brand": "Aachi",
+      "domains": ["aachifoods.com", "www.aachifoods.com"],
+      "seed_urls": [
+        "https://aachifoods.com/collections/masalas",
+        "https://aachifoods.com/collections/all"
+      ]
+    },
+    "parle": {
+      "canonical_brand": "Parle",
+      "domains": ["www.parleproducts.com", "parleproducts.com"],
+      "seed_urls": [
+        "https://www.parleproducts.com/products"
+      ]
+    },
+    "kalimark": {
+      "canonical_brand": "Kalimark",
+      "aliases": ["bovonto"],
+      "domains": ["kalimarkbovonto.com", "www.kalimarkbovonto.com", "www.kalimark.com"],
+      "seed_urls": [
+        "https://kalimarkbovonto.com/"
+      ]
+    }
+  }
+}

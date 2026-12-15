@@ -335,6 +335,8 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
             "ai_rejection_reason": img_dict.get("ai_rejection_reason"),
             "ai_verification_key": img_dict.get("ai_verification_key"),
             "ai_verified_at": img_dict.get("ai_verified_at"),
+            # Stage 3.78 curated store upload flag (highest cache priority).
+            "is_curated": bool(img_dict.get("is_curated", False)) or img_dict.get("source") == "Curated Upload" or None,
         }
         clean_img = clean_mongo_doc(raw_img_doc)
         if not clean_img.get("image_url"):
@@ -370,26 +372,54 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
     except Exception:
         existing = None
     if existing and existing.get("images"):
-        existing_ddgs = [
+        existing_curated = [
             i for i in existing["images"]
             if isinstance(i, dict)
-            and i.get("source") == "DDGS Images"
+            and (i.get("is_curated") or i.get("source") == "Curated Upload")
             and i.get("image_url")
         ]
-        new_has_ddgs = any(i.get("source") == "DDGS Images" for i in cleaned_images)
-        if existing_ddgs and not new_has_ddgs:
-            seen = {i["image_url"] for i in existing_ddgs}
-            merged = list(existing_ddgs)
+        if existing_curated and not search_data.get("is_curated"):
+            # Curated uploads have highest priority and can never be overwritten
+            # by automatic search results.
+            seen = {i["image_url"] for i in existing_curated}
+            merged = list(existing_curated)
             for img in cleaned_images:
                 url = img.get("image_url")
                 if url and url not in seen and len(merged) < 5:
                     merged.append(img)
                     seen.add(url)
             cleaned_images = merged[:5]
-            logger.info(
-                "Preserved %d cached DDGS image(s) over provider-inferior "
-                "live result for %s", len(existing_ddgs), norm_q,
-            )
+        elif search_data.get("is_curated"):
+            seen = {i["image_url"] for i in cleaned_images if i.get("image_url")}
+            merged = list(cleaned_images)
+            for img in existing["images"]:
+                if isinstance(img, dict):
+                    url = img.get("image_url")
+                    if url and url not in seen and len(merged) < 5:
+                        merged.append(img)
+                        seen.add(url)
+            cleaned_images = merged[:5]
+        else:
+            existing_ddgs = [
+                i for i in existing["images"]
+                if isinstance(i, dict)
+                and i.get("source") == "DDGS Images"
+                and i.get("image_url")
+            ]
+            new_has_ddgs = any(i.get("source") == "DDGS Images" for i in cleaned_images)
+            if existing_ddgs and not new_has_ddgs:
+                seen = {i["image_url"] for i in existing_ddgs}
+                merged = list(existing_ddgs)
+                for img in cleaned_images:
+                    url = img.get("image_url")
+                    if url and url not in seen and len(merged) < 5:
+                        merged.append(img)
+                        seen.add(url)
+                cleaned_images = merged[:5]
+                logger.info(
+                    "Preserved %d cached DDGS image(s) over provider-inferior "
+                    "live result for %s", len(existing_ddgs), norm_q,
+                )
 
     raw_doc = {
         "query": search_data.get("query"),
@@ -407,6 +437,7 @@ def save_search_response_to_mongo(search_data: dict) -> bool:
         # cache entries that lack the primary DDGS provider can be refreshed
         # once per TTL instead of serving fact-provider-only results forever.
         "provider_mix_checked_at": datetime.now(timezone.utc),
+        "is_curated": True if (search_data.get("is_curated") or any(i.get("is_curated") for i in cleaned_images)) else None,
     }
     doc = clean_mongo_doc(raw_doc)
 
