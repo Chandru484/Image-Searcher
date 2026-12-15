@@ -3,7 +3,7 @@ from typing import List, Optional, Set, Tuple
 from app.schemas.image_schema import ImageResult
 from app.services.image_assessment import assess_result
 from app.services.fact_identity import FACT_PROVIDERS, fact_demote_photos_enabled
-from app.services.query_processor import KNOWN_BRANDS, ProcessedQuery, normalize_text
+from app.services.query_processor import AMBIGUOUS_BRAND_KEYS, KNOWN_BRANDS, ProcessedQuery, normalize_text
 from app.thresholds import MIN_RELEVANCE_THRESHOLD, is_relevant_score
 
 
@@ -234,9 +234,13 @@ def _contradictory_url_brands(result: dict, q_brand: str) -> Set[str]:
     """Known brands found in the image/page URLs that contradict the query
     brand. A matching title must never override contradictory URL evidence:
     a "Lifebuoy"-titled image served from a Medimix product page is not a
-    Lifebuoy product. Only canonical brand names different from the queried
-    brand are returned; the queried brand itself in a URL is consistent
-    evidence, not a contradiction.
+    Lifebuoy product.
+
+    The check is per-URL and conservative: a URL that also names the queried
+    brand is treated as consistent (manufacturer/distributor pages and
+    editorial coverage legitimately mention several brands, e.g. a Bovonto
+    article hosted under a Kalimark URL). Only distinctive brand keys act as
+    evidence — common-word keys like "hit" or "vim" are too ambiguous.
     """
     if not q_brand:
         return set()
@@ -251,15 +255,16 @@ def _contradictory_url_brands(result: dict, q_brand: str) -> Set[str]:
         norm = normalize_text(raw)
         if not norm:
             continue
-        for key, (canonical, _cat) in KNOWN_BRANDS.items():
-            # Common-word and very short brand keys ("hit", "vim", "mtr")
-            # are too ambiguous to act as URL contradiction evidence; a
-            # "vim.org" link must not veto an unrelated branded query.
-            if key in AMBIGUOUS_BRAND_KEYS or len(key.replace(" ", "").replace("-", "")) < 4:
-                continue
-            pattern = r"(?<!\w)" + re.escape(key) + r"(?!\w)"
-            if re.search(pattern, norm) and normalize_text(canonical) != q_canonical:
-                found.add(canonical)
+        url_brands = {
+            normalize_text(canonical)
+            for key, (canonical, _cat) in KNOWN_BRANDS.items()
+            if key not in AMBIGUOUS_BRAND_KEYS
+            and len(key.replace(" ", "").replace("-", "")) >= 4
+            and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", norm)
+        }
+        others = url_brands - {q_canonical}
+        if others and q_canonical not in url_brands:
+            found |= others
     return found
 
 
